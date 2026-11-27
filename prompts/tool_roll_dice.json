@@ -1,0 +1,51 @@
+{
+  "name": "roll_dice",
+  "description": "Roll real dice for a tabletop role-playing game (Dungeons & Dragons): attacks, damage, skill checks, saving throws, initiative, or dice the writer asks for. The dice are rolled for real and the results written under the writing; then you are asked once more, with the results, to say what happens. Never make up a roll yourself.",
+  "internal_command": "roll_dice",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "about": {
+        "type": "string",
+        "description": "The words of the writing the roll is for, as you read them"
+      },
+      "row": {
+        "type": "integer",
+        "description": "The number of the row that writing is in, from the boxed numbers at the left edge of the image"
+      },
+      "near_y": {
+        "type": "integer",
+        "description": "How far down the 1024 px tall page that writing is, in px (its middle)"
+      },
+      "rolls": {
+        "type": "array",
+        "description": "The rolls, in order (at most 6)",
+        "items": {
+          "type": "object",
+          "properties": {
+            "dice": {
+              "type": "string",
+              "description": "The dice, with any modifier, e.g. \"d20+5\", \"2d6+3\", \"d4\", \"d100\""
+            },
+            "for": {
+              "type": "string",
+              "description": "What it is for, in a few words, e.g. \"Attack on the goblin\", \"Stealth\", \"Fire damage\""
+            },
+            "target": {
+              "type": "integer",
+              "description": "For a check, attack or save: the number to meet or beat (DC or armour class); leave out for damage or plain rolls"
+            }
+          },
+          "required": [
+            "dice",
+            "for"
+          ]
+        }
+      }
+    },
+    "required": [
+      "about",
+      "rolls"
+    ]
+  }
+}

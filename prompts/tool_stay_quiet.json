@@ -1,0 +1,17 @@
+{
+  "name": "stay_quiet",
+  "description": "Write nothing on the page. Call this when there is nothing worth answering or correcting: no question or request addressed to you, and no mistake in the newest writing.",
+  "internal_command": "stay_quiet",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "reason": {
+        "type": "string",
+        "description": "A few words on why nothing is written, for the log"
+      }
+    },
+    "required": [
+      "reason"
+    ]
+  }
+}

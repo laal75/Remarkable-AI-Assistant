@@ -1,0 +1,205 @@
+#!/bin/sh
+# gwctl: control the ghostwriter notebook assistant, for the button in the notebook
+# (ghostwriter-button.qmd) or by hand over SSH.
+#
+#   gwctl status              {"on":true,"pause":4,"mode":"both"}
+#   gwctl toggle              switch on or off (kept across reboots); prints the status
+#   gwctl summon              ask for a reply now, as two taps of the eraser do
+#   gwctl pause <seconds|off> how long a pause in writing before it looks (1-30), or off:
+#                             then only two taps of the eraser (or the corner) ask
+#   gwctl mode <mode>         both | answers | corrections | dnd (game master)
+#   gwctl memory <scope>      off | notebook | page: what it remembers of what it wrote
+#   gwctl size <size>         small | medium | large, or a percentage (50-200): how big it writes
+#   gwctl refresh <on|off>    refresh the whole screen after each reply
+#   gwctl full <how>          shrink | scroll | page: when an answer does not fit below the
+#                             writing, write it smaller, scroll the page up, or use the next page
+#   gwctl roll <die>          d4 | d6 | d8 | d10 | d12 | d20 | d100: roll it, written under the writing
+#   gwctl sheet               keep the page on the screen as the notebook's character sheet
+#   gwctl maps on|off         in a game, draw maps and portraits by itself after replies (on), or only when asked
+#   gwctl companion on|off    maps and portraits in full colour in the companion PDF (on), or drawn in the notebook
+#   gwctl ask map|portrait    ask for a map of the scene, or a portrait, drawn on the next empty page
+#
+# Settings live in ~/.ghostwriter.toml; changes restart the service if it is on.
+# Off is the file $DIR/disabled, on persistent /home: on a Paper Pro, systemctl
+# enable and disable only change the /etc overlay, which a reboot forgets.
+
+CONF=/home/root/.ghostwriter.toml
+DIR=/home/root/ghostwriter
+SERVICE=ghostwriter
+
+# The value of a setting, without quotes or a trailing comment
+get() {
+    sed -n "s/^$1[[:space:]]*=[[:space:]]*//p" "$CONF" | head -n 1 | sed 's/[[:space:]]*#.*$//; s/"//g'
+}
+
+# Set a setting, adding it if it is not there yet
+put() {
+    if grep -q "^$1[[:space:]]*=" "$CONF"; then
+        sed -i "s|^$1[[:space:]]*=.*|$1 = $2|" "$CONF"
+    else
+        echo "$1 = $2" >> "$CONF"
+    fi
+}
+
+is_on() {
+    [ ! -e "$DIR/disabled" ]
+}
+
+restart_if_on() {
+    if is_on; then
+        systemctl --no-block restart "$SERVICE"
+    fi
+}
+
+mode() {
+    case "$(get prompt)" in
+        *notebook_answers*) echo answers ;;
+        *notebook_corrections*) echo corrections ;;
+        *notebook_dm*) echo dnd ;;
+        *) echo both ;;
+    esac
+}
+
+status() {
+    if is_on; then on=true; else on=false; fi
+    pause=$(get trigger_on_pause)
+    memory=$(get memory)
+    size=$(get text_size)
+    refresh=$(get refresh_after_reply)
+    refresh_style=$(get refresh_style)
+    full=$(get when_full)
+    maps=$(get draw_maps)
+    companion=$(get companion)
+    echo "{\"on\":$on,\"pause\":${pause:-4},\"mode\":\"$(mode)\",\"memory\":\"${memory:-notebook}\",\"size\":\"${size:-medium}\",\"refresh\":${refresh:-true},\"refresh_style\":\"${refresh_style:-area}\",\"full\":\"${full:-shrink}\",\"maps\":${maps:-true},\"companion\":${companion:-true}}"
+}
+
+case "$1" in
+    status)
+        status
+        ;;
+    summon)
+        if is_on; then
+            touch /tmp/ghostwriter-summon
+        fi
+        status
+        ;;
+    toggle)
+        if is_on; then
+            touch "$DIR/disabled"
+            systemctl --no-block stop "$SERVICE"
+            echo idle > /tmp/ghostwriter-state
+        else
+            rm -f "$DIR/disabled"
+            systemctl --no-block start "$SERVICE"
+        fi
+        status
+        ;;
+    pause)
+        seconds=$2
+        [ "$seconds" = off ] && seconds=0
+        case "$seconds" in
+            ''|*[!0-9]*) echo "pause: give a number of seconds, or off" >&2; exit 1 ;;
+        esac
+        if [ "$seconds" -gt 30 ]; then
+            echo "pause: 0 (off) to 30 seconds" >&2
+            exit 1
+        fi
+        put trigger_on_pause "$seconds"
+        restart_if_on
+        status
+        ;;
+    mode)
+        case "$2" in
+            both) put prompt "\"$DIR/notebook_assistant.json\"" ;;
+            answers|corrections) put prompt "\"$DIR/notebook_$2.json\"" ;;
+            dnd) put prompt "\"$DIR/notebook_dm.json\"" ;;
+            *) echo "mode: both, answers, corrections or dnd" >&2; exit 1 ;;
+        esac
+        restart_if_on
+        status
+        ;;
+    memory)
+        case "$2" in
+            off|notebook|page) put memory "\"$2\"" ;;
+            *) echo "memory: off, notebook or page" >&2; exit 1 ;;
+        esac
+        restart_if_on
+        status
+        ;;
+    size)
+        case "$2" in
+            small|medium|large) put text_size "\"$2\"" ;;
+            [0-9]|[0-9][0-9]|[0-9][0-9][0-9]) put text_size "\"$2\"" ;;
+            *) echo "size: small, medium, large or a percentage" >&2; exit 1 ;;
+        esac
+        restart_if_on
+        status
+        ;;
+    refresh)
+        case "$2" in
+            on|area) put refresh_after_reply true; put refresh_style '"area"' ;;
+            page) put refresh_after_reply true; put refresh_style '"page"' ;;
+            off) put refresh_after_reply false ;;
+            *) echo "refresh: area, page or off" >&2; exit 1 ;;
+        esac
+        restart_if_on
+        status
+        ;;
+    roll)
+        case "$2" in
+            d4|d6|d8|d10|d12|d20|d100) ;;
+            *) echo "roll: d4, d6, d8, d10, d12, d20 or d100" >&2; exit 1 ;;
+        esac
+        if is_on; then
+            echo "$2" > /tmp/ghostwriter-roll
+        fi
+        status
+        ;;
+    sheet)
+        if is_on; then
+            touch /tmp/ghostwriter-sheet
+        fi
+        status
+        ;;
+    maps)
+        case "$2" in
+            on) put draw_maps true ;;
+            off) put draw_maps false ;;
+            *) echo "maps: on or off" >&2; exit 1 ;;
+        esac
+        restart_if_on
+        status
+        ;;
+    companion)
+        case "$2" in
+            on) put companion true ;;
+            off) put companion false ;;
+            *) echo "companion: on or off" >&2; exit 1 ;;
+        esac
+        restart_if_on
+        status
+        ;;
+    ask)
+        case "$2" in
+            map|portrait) ;;
+            *) echo "ask: map or portrait" >&2; exit 1 ;;
+        esac
+        if is_on; then
+            echo "$2" > /tmp/ghostwriter-ask
+        fi
+        status
+        ;;
+    full)
+        case "$2" in
+            shrink|scroll) put when_full "\"$2\"" ;;
+            page|next_page) put when_full '"next_page"' ;;
+            *) echo "full: shrink, scroll or page" >&2; exit 1 ;;
+        esac
+        restart_if_on
+        status
+        ;;
+    *)
+        echo "usage: gwctl status | summon | toggle | pause <seconds> | mode <both|answers|corrections|dnd> | memory <off|notebook|page> | size <small|medium|large> | refresh <area|page|off> | full <shrink|scroll|page> | roll <d4..d20> | sheet | maps <on|off> | companion <on|off> | ask <map|portrait>" >&2
+        exit 1
+        ;;
+esac

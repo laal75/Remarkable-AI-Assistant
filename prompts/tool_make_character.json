@@ -1,0 +1,193 @@
+{
+  "name": "make_character",
+  "description": "Make a character for a tabletop role-playing game (Dungeons & Dragons 5th edition) and write its character sheet. You choose who they are; the six ability scores are rolled for real (four six-sided dice each, the lowest left out) and given out in the order you say - or, for a character who has scores already, give them in \"scores\" and they are kept. Hit points, modifiers, saving throws, skills, attacks and proficiency are worked out from them. If the official D&D character sheet is open on the screen, the character is written into its boxes; otherwise as tables. The character is remembered for the whole notebook.",
+  "internal_command": "make_character",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "about": {
+        "type": "string",
+        "description": "The words of the request, as you read them"
+      },
+      "near_y": {
+        "type": "integer",
+        "description": "How far down the 1024 px tall page the request is, in px (its middle)"
+      },
+      "name": {
+        "type": "string",
+        "description": "The character's name (the writer's choice if they gave one)"
+      },
+      "sex": {
+        "type": "string",
+        "description": "The character's sex, as the player says or writes it (male or female); if they have not said, ask them rather than guess"
+      },
+      "look": {
+        "type": "string",
+        "description": "How they look, in a few words: age, build, face, hair, clothes and armour, e.g. \"young man, broad shoulders, short red hair, scarred chin, plate armour with a sun emblem\""
+      },
+      "race": {
+        "type": "string",
+        "description": "e.g. Human, Elf, Dwarf, Halfling, Half-orc, Tiefling"
+      },
+      "class": {
+        "type": "string",
+        "description": "e.g. Fighter, Wizard, Rogue, Cleric, Barbarian, Ranger"
+      },
+      "level": {
+        "type": "integer",
+        "description": "Level, 1 unless asked otherwise"
+      },
+      "background": {
+        "type": "string",
+        "description": "e.g. Soldier, Acolyte, Criminal, Sage"
+      },
+      "alignment": {
+        "type": "string",
+        "description": "e.g. Chaotic good"
+      },
+      "ability_order": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "The six abilities (STR, DEX, CON, INT, WIS, CHA), most important for this class first: the highest rolls go to the first"
+      },
+      "bonuses": {
+        "type": "array",
+        "description": "Racial and other bonuses to abilities",
+        "items": {
+          "type": "object",
+          "properties": {
+            "ability": {
+              "type": "string"
+            },
+            "amount": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "ability",
+            "amount"
+          ]
+        }
+      },
+      "armor_class": {
+        "type": "integer",
+        "description": "Armour class with the starting armour and shield"
+      },
+      "speed": {
+        "type": "integer",
+        "description": "Walking speed in feet"
+      },
+      "skills": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "Skill proficiencies, a word or two each (at most 6)"
+      },
+      "equipment": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "Starting gear, a few words each (at most 8)"
+      },
+      "features": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "Class and racial features, a few words each (at most 6)"
+      },
+      "weapons": {
+        "type": "array",
+        "description": "Weapons carried (at most 3)",
+        "items": {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "ability": {
+              "type": "string",
+              "description": "STR, or DEX for finesse and ranged weapons"
+            },
+            "damage": {
+              "type": "string",
+              "description": "Damage dice and type, without the ability modifier, e.g. \"1d8 bludgeoning\""
+            }
+          },
+          "required": [
+            "name",
+            "ability",
+            "damage"
+          ]
+        }
+      },
+      "languages": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "Languages known"
+      },
+      "proficiencies": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "Armour, weapon and tool proficiencies, a few words each"
+      },
+      "personality": {
+        "type": "string",
+        "description": "A personality trait, one short sentence"
+      },
+      "ideals": {
+        "type": "string",
+        "description": "An ideal, one short sentence"
+      },
+      "bonds": {
+        "type": "string",
+        "description": "A bond, one short sentence"
+      },
+      "flaws": {
+        "type": "string",
+        "description": "A flaw, one short sentence"
+      },
+      "gold": {
+        "type": "integer",
+        "description": "Starting gold pieces"
+      },
+      "scores": {
+        "type": "array",
+        "description": "Only for a character who already has ability scores (e.g. written on the page): all six, bonuses included. Leave out to roll them.",
+        "items": {
+          "type": "object",
+          "properties": {
+            "ability": {
+              "type": "string"
+            },
+            "score": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "ability",
+            "score"
+          ]
+        }
+      }
+    },
+    "required": [
+      "about",
+      "name",
+      "race",
+      "class",
+      "ability_order",
+      "armor_class",
+      "skills",
+      "equipment"
+    ]
+  }
+}

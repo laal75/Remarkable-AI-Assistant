@@ -1,0 +1,35 @@
+{
+  "name": "draw_portrait",
+  "description": "Draw a portrait of a character, creature or person in the game, as a line drawing on the next empty page of the notebook. The picture is made from your description, so describe how they look in detail. A line saying the portrait is on the next page is written under the writing on this page.",
+  "internal_command": "draw_portrait",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "about": {
+        "type": "string",
+        "description": "The words of the writing this is for, as you read them"
+      },
+      "row": {
+        "type": "integer",
+        "description": "The number of the row that writing is in, from the boxed numbers at the left edge of the image"
+      },
+      "near_y": {
+        "type": "integer",
+        "description": "How far down the 1024 px tall page that writing is, in px (its middle)"
+      },
+      "name": {
+        "type": "string",
+        "description": "Who it is, written above the picture"
+      },
+      "look": {
+        "type": "string",
+        "description": "How they look, as short English keywords for an illustrator, at most 25 words: race, sex, age, face, hair, clothes or armour, weapon, expression. E.g. \"human paladin, young woman, short dark hair, determined, plate armour with sun emblem, longsword\". Written under the picture too."
+      }
+    },
+    "required": [
+      "about",
+      "name",
+      "look"
+    ]
+  }
+}

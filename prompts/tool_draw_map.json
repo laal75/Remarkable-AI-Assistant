@@ -1,0 +1,221 @@
+{
+  "name": "draw_map",
+  "description": "Draw a map for a tabletop role-playing game: a battle map (a grid of 5-foot squares, with where everyone stands) or a room map (rooms, doors and what is in them). You say what is where, in squares counted from the top left corner (0, 0); the map is drawn neatly for you, as a page of the notebook's colour companion PDF (or on the next empty page of the notebook). A line saying where it is goes under the writing on this page. To show a fight going on, call it again with the same title and everyone where they are now: the rest of the map is kept as it was.",
+  "internal_command": "draw_map",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "about": {
+        "type": "string",
+        "description": "The words of the writing this is for, as you read them"
+      },
+      "row": {
+        "type": "integer",
+        "description": "The number of the row that writing is in, from the boxed numbers at the left edge of the image"
+      },
+      "near_y": {
+        "type": "integer",
+        "description": "How far down the 1024 px tall page that writing is, in px (its middle)"
+      },
+      "title": {
+        "type": "string",
+        "description": "The map's name, e.g. \"Ambush at the old bridge\""
+      },
+      "kind": {
+        "type": "string",
+        "enum": [
+          "battle",
+          "room"
+        ],
+        "description": "battle: a fight, drawn on a grid with everyone on it; room: a place to explore, walls and doors only"
+      },
+      "width": {
+        "type": "integer",
+        "description": "How many squares across (4 to 30, 12 to 16 is usual)"
+      },
+      "height": {
+        "type": "integer",
+        "description": "How many squares down (4 to 30, 12 to 18 is usual)"
+      },
+      "rooms": {
+        "type": "array",
+        "description": "Walled rooms and corridors, as rectangles of squares (at most 12)",
+        "items": {
+          "type": "object",
+          "properties": {
+            "x": {
+              "type": "number"
+            },
+            "y": {
+              "type": "number"
+            },
+            "w": {
+              "type": "number",
+              "description": "Width in squares"
+            },
+            "h": {
+              "type": "number",
+              "description": "Height in squares"
+            },
+            "label": {
+              "type": "string",
+              "description": "Its name, e.g. \"Crypt\"; empty for a corridor"
+            }
+          },
+          "required": [
+            "x",
+            "y",
+            "w",
+            "h"
+          ]
+        }
+      },
+      "walls": {
+        "type": "array",
+        "description": "Any other walls, from one grid corner to another",
+        "items": {
+          "type": "object",
+          "properties": {
+            "x1": {
+              "type": "number"
+            },
+            "y1": {
+              "type": "number"
+            },
+            "x2": {
+              "type": "number"
+            },
+            "y2": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "x1",
+            "y1",
+            "x2",
+            "y2"
+          ]
+        }
+      },
+      "doors": {
+        "type": "array",
+        "description": "Doors, each on one side of a square that is next to a wall",
+        "items": {
+          "type": "object",
+          "properties": {
+            "x": {
+              "type": "number"
+            },
+            "y": {
+              "type": "number"
+            },
+            "side": {
+              "type": "string",
+              "enum": [
+                "n",
+                "s",
+                "e",
+                "w"
+              ],
+              "description": "Which side of the square the door is on"
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "door",
+                "open",
+                "secret"
+              ]
+            }
+          },
+          "required": [
+            "x",
+            "y",
+            "side"
+          ]
+        }
+      },
+      "features": {
+        "type": "array",
+        "description": "Things on the map (at most 30)",
+        "items": {
+          "type": "object",
+          "properties": {
+            "x": {
+              "type": "number"
+            },
+            "y": {
+              "type": "number"
+            },
+            "w": {
+              "type": "number",
+              "description": "Width in squares, 1 if left out"
+            },
+            "h": {
+              "type": "number",
+              "description": "Height in squares, 1 if left out"
+            },
+            "kind": {
+              "type": "string",
+              "description": "pillar, stairs, water, tree, rock, rubble, table, chest, altar, statue, barrel, crate, bed, fire, trap, pit, or anything else"
+            },
+            "label": {
+              "type": "string",
+              "description": "A short name, if it needs one"
+            }
+          },
+          "required": [
+            "x",
+            "y",
+            "kind"
+          ]
+        }
+      },
+      "tokens": {
+        "type": "array",
+        "description": "Everyone on the map, one square each (at most 16): the player's character and companions, enemies, other people and creatures",
+        "items": {
+          "type": "object",
+          "properties": {
+            "x": {
+              "type": "number"
+            },
+            "y": {
+              "type": "number"
+            },
+            "label": {
+              "type": "string",
+              "description": "One or two letters drawn in the token, e.g. \"W\", \"G1\", \"G2\""
+            },
+            "name": {
+              "type": "string",
+              "description": "Who it is, for the key, e.g. \"Aldric\", \"Goblin archer\""
+            },
+            "side": {
+              "type": "string",
+              "enum": [
+                "party",
+                "enemy",
+                "other"
+              ]
+            }
+          },
+          "required": [
+            "x",
+            "y",
+            "label",
+            "name",
+            "side"
+          ]
+        }
+      }
+    },
+    "required": [
+      "about",
+      "title",
+      "kind",
+      "width",
+      "height"
+    ]
+  }
+}

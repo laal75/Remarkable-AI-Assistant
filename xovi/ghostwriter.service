@@ -1,0 +1,19 @@
+[Unit]
+Description=Ghostwriter notebook assistant
+After=xochitl.service
+# /home is encrypted and mounted a moment into the boot; everything here lives on it
+RequiresMountsFor=/home/root
+# Switched off with the AI button (gwctl toggle): a flag on persistent /home, since
+# /etc on a Paper Pro only keeps what is under its overlay across reboots
+ConditionPathExists=!/home/root/ghostwriter/disabled
+
+[Service]
+Environment=HOME=/home/root
+Environment=OPENAI_API_KEY=local
+WorkingDirectory=/home/root/ghostwriter
+ExecStart=/home/root/ghostwriter/ghostwriter
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

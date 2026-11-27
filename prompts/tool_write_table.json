@@ -1,0 +1,50 @@
+{
+  "name": "write_table",
+  "description": "Write one or more tables on the page in handwriting, with ruled rows and columns: for vocabulary lists, declensions, conjugations, comparisons. They are placed for you below the writing that asked for them, side by side where they fit (if there is not enough room, they are written smaller, further down the page, or on the next page, as set). For several tenses, moods or words, give one table each. At most 4 tables; each at most 4 columns and 12 rows, with short cells.",
+  "internal_command": "write_table",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "about": {
+        "type": "string",
+        "description": "The words of the request these tables answer, as you read them"
+      },
+      "near_y": {
+        "type": "integer",
+        "description": "How far down the 1024 px tall page that request is, in px (its middle)"
+      },
+      "tables": {
+        "type": "array",
+        "description": "The tables, in the order to write them",
+        "items": {
+          "type": "object",
+          "properties": {
+            "title": {
+              "type": "string",
+              "description": "A short title above the table, or an empty string for none"
+            },
+            "headers": {
+              "type": "array",
+              "description": "The column headings, e.g. [\"Latin\", \"English\"] or [\"Person\", \"Singular\", \"Plural\"]",
+              "items": { "type": "string" }
+            },
+            "rows": {
+              "type": "array",
+              "description": "The rows, top to bottom; each row is a list of cells, one per heading",
+              "items": {
+                "type": "array",
+                "items": { "type": "string" }
+              }
+            }
+          },
+          "required": ["title", "headers", "rows"]
+        }
+      }
+    },
+    "required": [
+      "about",
+      "near_y",
+      "tables"
+    ]
+  }
+}
