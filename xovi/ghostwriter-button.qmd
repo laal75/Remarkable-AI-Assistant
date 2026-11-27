@@ -1,0 +1,645 @@
+; Ghostwriter notebook assistant: an "AI" button in the notebook toolbar, which opens a
+; panel to switch the assistant on or off and set it up.
+; Needs the qt-command-executor xovi extension, /home/root/ghostwriter/gwctl,
+; /home/root/ghostwriter/ai-button.svg and ai-button-busy.svg. Paper Pro, OS 3.29.
+; While ghostwriter is busy answering (/tmp/ghostwriter-state says so) the icon is circled.
+; While it says "next", a map or portrait waits on the next page: an arrow shows under the icon.
+;
+; The toolbar button, its selectors and the extension-button tools count are as in
+; rmitchellscott/xovi-qmd-extensions 3.29/touchLock.qmd, Mitchell Scott, GPL-3.0-only.
+; SPDX-License-Identifier: GPL-3.0-only
+
+; The button, in the notebook toolbar
+AFFECT [[11313888899523275277]]
+    TRAVERSE [[8397993708429497603]]#[[6504254477]]
+        LOCATE BEFORE ALL
+        INSERT {
+            property ~&6503679477&~ gwPanelOpen: ~&214625660372&~
+            property ~&6503679477&~ gwBusy: ~&214625660372&~
+            property ~&6503679477&~ gwNext: ~&214625660372&~
+            readonly property ~&197088788&~ gwUnadjustedToolsCount: ~&6502909715&~.~&214626058827&~(~&6502909715&~.~&197092719&~(~&8399617152080145029&~, ~&486204912409902782&~) / ~&254477762679831355&~.~&214603824602&~.~&7713684474795983&~.~&7169487197506612278&~.~&214632782036&~) - 1
+        }
+
+        ; Every stock updateToolbarTools caller reads this, so extension buttons must be subtracted here.
+        ; Shared verbatim with touchLock.qmd and betterToc.qmd: whichever loads last replaces it with identical text.
+        REPLACE [[4367731859579753176]] WITH {
+            readonly property ~&197088788&~ ~&4367731859579753176&~: {
+                ~&197102514&~ extensionButtonsShown = 0;
+                ~&197085552&~ (~&197102514&~ ~&180978&~ = 0; ~&180978&~ < ~&8400129135001204805&~.~&7712883416119442&~.~&7082886407723&~; ~&180978&~++) {
+                    ~&197102514&~ ~&214622350669&~ = ~&8400129135001204805&~.~&7712883416119442&~[~&180978&~];
+                    ~&5972376&~ (~&214622350669&~._isExtensionButton && ~&214622350669&~.~&8400072891534203801&~) extensionButtonsShown++;
+                }
+                ~&7083121450889&~ ~&6502909715&~.~&214626058827&~(~&6502909715&~.~&197092719&~(~&8399617152080145029&~, ~&486204912409902782&~) / ~&254477762679831355&~.~&214603824602&~.~&7713684474795983&~.~&7169487197506612278&~.~&214632782036&~) - 1 - extensionButtonsShown;
+            }
+        }
+
+        TRAVERSE [[6502786168]]#[[233745975898428]] > [[8398044571386570029]]
+            LOCATE BEFORE [[7712155293725601]][.[[8399878573055752961]]=[["3575461827597527778]]]
+            INSERT {
+                ~&454089850271038938&~ {
+                    ~&5972374&~: ghostwriterButton
+                    ~&233745975898428&~: ~&6504254477&~
+                    ~&6504337259&~: ~&454089850271038938&~.~&6503187275&~.~&14888501028015932088&~
+
+                    property ~&6503679477&~ _isExtensionButton: ~&6504329801&~
+                    // Circled while ghostwriter is busy answering; with an arrow under it while
+                    // something it drew (a map, a portrait) waits on the next page
+                    ~&8399601734642709923&~: ~&6504254477&~.gwBusy ? "/home/root/ghostwriter/ai-button-busy.svg" : (~&6504254477&~.gwNext ? "/home/root/ghostwriter/ai-button-next.svg" : "/home/root/ghostwriter/ai-button.svg")
+                    ~&233726547792244&~: ~&6504329801&~
+                    ~&233748328658231&~: !!~&7712934851008712&~ && ~&6504254477&~.~&7712989577739634&~ && ~&6504254477&~.gwUnadjustedToolsCount > 7
+                    ~&8400072891534203801&~: !!~&7712934851008712&~ && ~&6504254477&~.gwUnadjustedToolsCount > 7
+
+                    ~&254542253295368380&~: {
+                        ~&6504254477&~.gwPanelOpen = !~&6504254477&~.gwPanelOpen;
+                    }
+                }
+            }
+        END TRAVERSE
+    END TRAVERSE
+END AFFECT
+
+; The panel, over the notebook beside the toolbar
+AFFECT [[1224665461898798997]]
+    IMPORT QtQuick 2.15
+    IMPORT QtQuick.Window 2.15
+    IMPORT net.asivery.CommandExecutor 1.0
+    TRAVERSE [[8397993708429497603]]#[[6504254477]]
+        LOCATE AFTER ALL
+        INSERT {
+            Rectangle {
+                id: gwPanel
+                z: 10000
+                visible: ~&233745975898428&~.gwPanelOpen
+                anchors.left: parent.left
+                anchors.bottom: parent.bottom
+                anchors.leftMargin: 140
+                anchors.bottomMargin: 60
+                width: 560
+                height: gwPanelColumn.implicitHeight + 48
+                color: "white"
+                border.color: "black"
+                border.width: 3
+                radius: 16
+                property bool gwOn: false
+                property int gwPause: 4
+                property string gwMode: "both"
+                property string gwMemory: "notebook"
+                property string gwSize: "medium"
+                property bool gwRefresh: true
+                property string gwRefreshStyle: "area"
+                property bool gwMaps: true
+                property bool gwCompanion: true
+                property string gwFull: "shrink"
+                // In D&D mode the game's controls come first, and the other settings fold away
+                property bool gwMore: false
+                property bool gwShowSettings: gwMode !== "dnd" || gwMore
+
+                CommandExecutor { id: gwExec }
+
+                // ghostwriter writes busy or idle to this file; the toolbar button circles its icon
+                // while busy, and "refresh N at x y w h" asks for where it just wrote to be refreshed
+                property bool gwWasBusy: false
+                // Where the reply was written, in ghostwriter's 768 x 1024 page ("idle refresh at
+                // x y width height"): only that part of the screen is refreshed. Empty: all of it.
+                property var gwRefreshArea: []
+                // The number of the last refresh done (-1 until the state is first read)
+                property int gwLastRefresh: -1
+                Timer {
+                    interval: 500
+                    repeat: true
+                    running: true
+                    onTriggered: {
+                        try {
+                            var request = new XMLHttpRequest();
+                            request.open("GET", "file:///tmp/ghostwriter-state", false);
+                            request.send(null);
+                            var state = request.responseText;
+                            var busy = state.indexOf("busy") === 0;
+                            // Each new refresh asked for, once, busy or not: "refresh 7 at x y w h" (there)
+                            // or "refresh 7" (the whole screen). The one there when the patch loads is old.
+                            var asked = state.match(/refresh (\d+)(?: at (\d+) (\d+) (\d+) (\d+))?/);
+                            if (asked) {
+                                var number = Number(asked[1]);
+                                if (gwPanel.gwLastRefresh >= 0 && number !== gwPanel.gwLastRefresh) {
+                                    gwPanel.gwRefreshArea = asked[2] ? [Number(asked[2]), Number(asked[3]), Number(asked[4]), Number(asked[5])] : [];
+                                    gwRefreshTimer.restart();
+                                }
+                                gwPanel.gwLastRefresh = number;
+                            } else if (gwPanel.gwLastRefresh < 0) {
+                                gwPanel.gwLastRefresh = 0;
+                            }
+                            gwPanel.gwWasBusy = busy;
+                            ~&233745975898428&~.gwBusy = busy;
+                            ~&233745975898428&~.gwNext = state.indexOf("next") >= 0;
+                        } catch (error) {
+                            ~&233745975898428&~.gwBusy = false;
+                            ~&233745975898428&~.gwNext = false;
+                        }
+                    }
+                }
+
+                // A moment after the last stroke, refresh where it was written, so its new ink
+                // settles and the ghosting there clears: a black box over it for a moment, then gone.
+                // Not knowing where, the whole screen (the same refresh as ghostbuster.qmd's
+                // five-finger tap).
+                Timer {
+                    id: gwRefreshTimer
+                    interval: 700
+                    repeat: false
+                    onTriggered: {
+                        var area = gwPanel.gwRefreshArea;
+                        var screen = gwFlash.parent;
+                        if (area.length === 4 && screen && screen.width > 0) {
+                            var scale = screen.width / 768;
+                            gwFlash.x = area[0] * scale;
+                            gwFlash.y = area[1] * scale;
+                            gwFlash.width = area[2] * scale;
+                            gwFlash.height = area[3] * scale;
+                            gwFlash.visible = true;
+                            gwFlashTimer.restart();
+                            return;
+                        }
+                        try {
+                            ~&482865290967253827&~.~&8021204117616398611&~("ghostwriter reply");
+                        } catch (error) {
+                            console.log("ghostwriter refresh: " + error);
+                        }
+                    }
+                }
+                Rectangle {
+                    id: gwFlash
+                    parent: gwPanel.Window.window ? gwPanel.Window.window.contentItem : gwPanel
+                    visible: false
+                    color: "black"
+                    z: 1000000
+                }
+                Timer {
+                    id: gwFlashTimer
+                    interval: 180
+                    repeat: false
+                    onTriggered: gwFlash.visible = false
+                }
+
+                function gwRun(args) {
+                    try {
+                        var result = JSON.parse(gwExec.executeCommand("/home/root/ghostwriter/gwctl", args));
+                        var status = JSON.parse(result.stdout);
+                        gwPanel.gwOn = status.on;
+                        gwPanel.gwPause = status.pause;
+                        gwPanel.gwMode = status.mode;
+                        gwPanel.gwMemory = status.memory;
+                        gwPanel.gwSize = status.size;
+                        gwPanel.gwRefresh = status.refresh;
+                        gwPanel.gwRefreshStyle = status.refresh_style || "area";
+                        gwPanel.gwMaps = status.maps !== false;
+                        gwPanel.gwCompanion = status.companion !== false;
+                        gwPanel.gwFull = status.full;
+                    } catch (error) {
+                        console.log("ghostwriter panel: " + error);
+                    }
+                }
+
+                onVisibleChanged: {
+                    if (visible) gwRun(["status"]);
+                    // ghostwriter leaves the panel's place out when it compares the screen, while it is open
+                    try {
+                        var request = new XMLHttpRequest();
+                        request.open("PUT", "file:///tmp/ghostwriter-panel", false);
+                        request.send(visible ? "open" : "closed");
+                    } catch (error) {
+                        console.log("ghostwriter panel state: " + error);
+                    }
+                }
+
+                // Taps on the panel stay on the panel
+                MouseArea { anchors.fill: parent }
+
+                Column {
+                    id: gwPanelColumn
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    anchors.margins: 24
+                    spacing: 18
+
+                    Text {
+                        text: "Notebook assistant"
+                        font.pixelSize: 32
+                        font.bold: true
+                        color: "black"
+                    }
+
+                    // Ask for a reply now: the panel closes first, so it is not in the way
+                    Rectangle {
+                        visible: gwPanel.gwOn
+                        width: 448
+                        height: 80
+                        radius: 10
+                        border.color: "black"
+                        border.width: 3
+                        color: "white"
+                        Text {
+                            anchors.centerIn: parent
+                            text: "Ask now"
+                            font.pixelSize: 30
+                            font.bold: true
+                            color: "black"
+                        }
+                        MouseArea {
+                            anchors.fill: parent
+                            onClicked: {
+                                ~&233745975898428&~.gwPanelOpen = false;
+                                gwPanel.gwRun(["summon"]);
+                            }
+                        }
+                    }
+
+                    // Tabletop games: roll a die, written under the writing; or keep this page as
+                    // the character sheet, for the AI to see from any page of the notebook. The
+                    // panel closes first, so it is not in the way.
+                    Column {
+                        visible: gwPanel.gwOn && gwPanel.gwMode === "dnd"
+                        spacing: 12
+                        Text { text: "Roll a die"; font.pixelSize: 26; color: "black" }
+                        Row {
+                            spacing: 12
+                            Repeater {
+                                model: ["d4", "d6", "d8", "d12", "d20"]
+                                Rectangle {
+                                    width: 80
+                                    height: 72
+                                    radius: 10
+                                    border.color: "black"
+                                    border.width: 3
+                                    color: "white"
+                                    Text {
+                                        anchors.centerIn: parent
+                                        text: modelData
+                                        font.pixelSize: 28
+                                        font.bold: true
+                                        color: "black"
+                                    }
+                                    MouseArea {
+                                        anchors.fill: parent
+                                        onClicked: {
+                                            ~&233745975898428&~.gwPanelOpen = false;
+                                            gwPanel.gwRun(["roll", modelData]);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Rectangle {
+                            width: 448
+                            height: 72
+                            radius: 10
+                            border.color: "black"
+                            border.width: 3
+                            color: "white"
+                            Text {
+                                anchors.centerIn: parent
+                                text: "Use this page as character sheet"
+                                font.pixelSize: 26
+                                color: "black"
+                            }
+                            MouseArea {
+                                anchors.fill: parent
+                                onClicked: {
+                                    ~&233745975898428&~.gwPanelOpen = false;
+                                    gwPanel.gwRun(["sheet"]);
+                                }
+                            }
+                        }
+                        Row {
+                            spacing: 8
+                            Repeater {
+                                model: [["map", "Draw a map"], ["portrait", "Draw a portrait"]]
+                                Rectangle {
+                                    width: 220
+                                    height: 72
+                                    radius: 10
+                                    border.color: "black"
+                                    border.width: 3
+                                    color: "white"
+                                    Text {
+                                        anchors.centerIn: parent
+                                        text: modelData[1]
+                                        font.pixelSize: 26
+                                        color: "black"
+                                    }
+                                    MouseArea {
+                                        anchors.fill: parent
+                                        onClicked: {
+                                            ~&233745975898428&~.gwPanelOpen = false;
+                                            gwPanel.gwRun(["ask", modelData[0]]);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Text { text: "Draw maps and portraits by itself"; font.pixelSize: 26; color: "black" }
+                        Row {
+                            spacing: 14
+                            Repeater {
+                                model: ListModel {
+                                    ListElement { maps: true; label: "On" }
+                                    ListElement { maps: false; label: "Off" }
+                                }
+                                Rectangle {
+                                    width: 140
+                                    height: 72
+                                    radius: 10
+                                    border.color: "black"
+                                    border.width: 3
+                                    color: gwPanel.gwMaps === model.maps ? "black" : "white"
+                                    Text {
+                                        anchors.centerIn: parent
+                                        text: model.label
+                                        font.pixelSize: 26
+                                        color: gwPanel.gwMaps === model.maps ? "white" : "black"
+                                    }
+                                    MouseArea {
+                                        anchors.fill: parent
+                                        onClicked: gwPanel.gwRun(["maps", model.maps ? "on" : "off"])
+                                    }
+                                }
+                            }
+                        }
+                        Text { text: "Maps and portraits go to"; font.pixelSize: 26; color: "black" }
+                        Row {
+                            spacing: 14
+                            Repeater {
+                                model: ListModel {
+                                    ListElement { companion: true; label: "Colour PDF" }
+                                    ListElement { companion: false; label: "This notebook" }
+                                }
+                                Rectangle {
+                                    width: 217
+                                    height: 72
+                                    radius: 10
+                                    border.color: "black"
+                                    border.width: 3
+                                    color: gwPanel.gwCompanion === model.companion ? "black" : "white"
+                                    Text {
+                                        anchors.centerIn: parent
+                                        text: model.label
+                                        font.pixelSize: 26
+                                        color: gwPanel.gwCompanion === model.companion ? "white" : "black"
+                                    }
+                                    MouseArea {
+                                        anchors.fill: parent
+                                        onClicked: gwPanel.gwRun(["companion", model.companion ? "on" : "off"])
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        width: 448
+                        height: 80
+                        radius: 10
+                        border.color: "black"
+                        border.width: 3
+                        color: gwPanel.gwOn ? "black" : "white"
+                        Text {
+                            anchors.centerIn: parent
+                            text: gwPanel.gwOn ? "On  (tap to turn off)" : "Off  (tap to turn on)"
+                            font.pixelSize: 28
+                            font.bold: true
+                            color: gwPanel.gwOn ? "white" : "black"
+                        }
+                        MouseArea {
+                            anchors.fill: parent
+                            onClicked: gwPanel.gwRun(["toggle"])
+                        }
+                    }
+
+                    Text { visible: gwPanel.gwShowSettings; text: "Look at the page after a pause of"; font.pixelSize: 26; color: "black" }
+                    Text { visible: gwPanel.gwShowSettings; text: "(off: only two taps of the eraser ask)"; font.pixelSize: 22; color: "black" }
+                    Row {
+                        visible: gwPanel.gwShowSettings
+                        spacing: 14
+                        Repeater {
+                            model: [0, 2, 4, 8]
+                            Rectangle {
+                                width: 104
+                                height: 72
+                                radius: 10
+                                border.color: "black"
+                                border.width: 3
+                                color: gwPanel.gwPause === modelData ? "black" : "white"
+                                Text {
+                                    anchors.centerIn: parent
+                                    text: modelData === 0 ? "Off" : modelData + " s"
+                                    font.pixelSize: 28
+                                    color: gwPanel.gwPause === modelData ? "white" : "black"
+                                }
+                                MouseArea {
+                                    anchors.fill: parent
+                                    onClicked: gwPanel.gwRun(["pause", String(modelData)])
+                                }
+                            }
+                        }
+                    }
+
+                    Text { text: "What it does"; font.pixelSize: 26; color: "black" }
+                    Column {
+                        spacing: 12
+                        Repeater {
+                            model: ListModel {
+                                ListElement { mode: "both"; label: "Answers and corrections" }
+                                ListElement { mode: "answers"; label: "Answers only" }
+                                ListElement { mode: "corrections"; label: "Corrections only" }
+                                ListElement { mode: "dnd"; label: "D&D game master" }
+                            }
+                            Rectangle {
+                                width: 448
+                                height: 72
+                                radius: 10
+                                border.color: "black"
+                                border.width: 3
+                                color: gwPanel.gwMode === model.mode ? "black" : "white"
+                                Text {
+                                    anchors.centerIn: parent
+                                    text: model.label
+                                    font.pixelSize: 28
+                                    color: gwPanel.gwMode === model.mode ? "white" : "black"
+                                }
+                                MouseArea {
+                                    anchors.fill: parent
+                                    onClicked: gwPanel.gwRun(["mode", model.mode])
+                                }
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        visible: gwPanel.gwMode === "dnd"
+                        width: 448
+                        height: 64
+                        radius: 10
+                        border.color: "black"
+                        border.width: 3
+                        color: "white"
+                        Text {
+                            anchors.centerIn: parent
+                            text: gwPanel.gwMore ? "Fewer settings" : "More settings"
+                            font.pixelSize: 26
+                            color: "black"
+                        }
+                        MouseArea {
+                            anchors.fill: parent
+                            onClicked: gwPanel.gwMore = !gwPanel.gwMore
+                        }
+                    }
+
+                    Text { visible: gwPanel.gwShowSettings; text: "Remembers what it wrote"; font.pixelSize: 26; color: "black" }
+                    Row {
+                        visible: gwPanel.gwShowSettings
+                        spacing: 14
+                        Repeater {
+                            model: ListModel {
+                                ListElement { scope: "off"; label: "Nothing" }
+                                ListElement { scope: "notebook"; label: "Notebook" }
+                                ListElement { scope: "page"; label: "Page" }
+                            }
+                            Rectangle {
+                                width: 140
+                                height: 72
+                                radius: 10
+                                border.color: "black"
+                                border.width: 3
+                                color: gwPanel.gwMemory === model.scope ? "black" : "white"
+                                Text {
+                                    anchors.centerIn: parent
+                                    text: model.label
+                                    font.pixelSize: 26
+                                    color: gwPanel.gwMemory === model.scope ? "white" : "black"
+                                }
+                                MouseArea {
+                                    anchors.fill: parent
+                                    onClicked: gwPanel.gwRun(["memory", model.scope])
+                                }
+                            }
+                        }
+                    }
+
+                    Text { visible: gwPanel.gwShowSettings; text: "Refresh the screen after a reply"; font.pixelSize: 26; color: "black" }
+                    Row {
+                        visible: gwPanel.gwShowSettings
+                        spacing: 14
+                        Repeater {
+                            model: ListModel {
+                                ListElement { choice: "area"; label: "Text area" }
+                                ListElement { choice: "page"; label: "Whole page" }
+                                ListElement { choice: "off"; label: "Off" }
+                            }
+                            Rectangle {
+                                width: 140
+                                height: 72
+                                radius: 10
+                                border.color: "black"
+                                border.width: 3
+                                property bool chosen: model.choice === "off" ? !gwPanel.gwRefresh : (gwPanel.gwRefresh && gwPanel.gwRefreshStyle === model.choice)
+                                color: chosen ? "black" : "white"
+                                Text {
+                                    anchors.centerIn: parent
+                                    text: model.label
+                                    font.pixelSize: 24
+                                    color: parent.chosen ? "white" : "black"
+                                }
+                                MouseArea {
+                                    anchors.fill: parent
+                                    onClicked: gwPanel.gwRun(["refresh", model.choice])
+                                }
+                            }
+                        }
+                    }
+
+                    Text { visible: gwPanel.gwShowSettings; text: "Text size"; font.pixelSize: 26; color: "black" }
+                    Row {
+                        visible: gwPanel.gwShowSettings
+                        spacing: 14
+                        Repeater {
+                            model: ListModel {
+                                ListElement { size: "small"; label: "Small" }
+                                ListElement { size: "medium"; label: "Medium" }
+                                ListElement { size: "large"; label: "Large" }
+                            }
+                            Rectangle {
+                                width: 140
+                                height: 72
+                                radius: 10
+                                border.color: "black"
+                                border.width: 3
+                                color: gwPanel.gwSize === model.size ? "black" : "white"
+                                Text {
+                                    anchors.centerIn: parent
+                                    text: model.label
+                                    font.pixelSize: 26
+                                    color: gwPanel.gwSize === model.size ? "white" : "black"
+                                }
+                                MouseArea {
+                                    anchors.fill: parent
+                                    onClicked: gwPanel.gwRun(["size", model.size])
+                                }
+                            }
+                        }
+                    }
+
+                    Text { visible: gwPanel.gwShowSettings; text: "When the answer does not fit"; font.pixelSize: 26; color: "black" }
+                    Row {
+                        visible: gwPanel.gwShowSettings
+                        spacing: 14
+                        Repeater {
+                            model: ListModel {
+                                ListElement { full: "shrink"; label: "Smaller" }
+                                ListElement { full: "scroll"; label: "Scroll" }
+                                ListElement { full: "next_page"; label: "Next page" }
+                            }
+                            Rectangle {
+                                width: 140
+                                height: 72
+                                radius: 10
+                                border.color: "black"
+                                border.width: 3
+                                color: gwPanel.gwFull === model.full ? "black" : "white"
+                                Text {
+                                    anchors.centerIn: parent
+                                    text: model.label
+                                    font.pixelSize: 26
+                                    color: gwPanel.gwFull === model.full ? "white" : "black"
+                                }
+                                MouseArea {
+                                    anchors.fill: parent
+                                    onClicked: gwPanel.gwRun(["full", model.full === "next_page" ? "page" : model.full])
+                                }
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        width: 448
+                        height: 72
+                        radius: 10
+                        border.color: "black"
+                        border.width: 3
+                        color: "white"
+                        Text {
+                            anchors.centerIn: parent
+                            text: "Done"
+                            font.pixelSize: 28
+                            font.bold: true
+                            color: "black"
+                        }
+                        MouseArea {
+                            anchors.fill: parent
+                            onClicked: ~&233745975898428&~.gwPanelOpen = false
+                        }
+                    }
+                }
+            }
+        }
+    END TRAVERSE
+END AFFECT

@@ -14,6 +14,8 @@ pub struct Anthropic {
     api_key: String,
     base_url: String,
     tools: Vec<Tool>,
+    /// The tools offered to the model, if not all of them
+    only: Option<Vec<String>>,
     content: Vec<json>,
     web_search: bool,
     thinking: bool,
@@ -41,7 +43,7 @@ impl Anthropic {
     }
 
     fn request_body(&self) -> json {
-        let mut tool_definitions = self.tools.iter().map(Self::tool_definition_json).collect::<Vec<_>>();
+        let mut tool_definitions = super::offered(&self.tools, &self.only).map(Self::tool_definition_json).collect::<Vec<_>>();
 
         if self.web_search {
             tool_definitions.push(json!({
@@ -204,6 +206,7 @@ impl LLMEngine for Anthropic {
             api_key: option_or_env(options, "api_key", "ANTHROPIC_API_KEY")?,
             base_url: option_or_env_fallback(options, "base_url", "ANTHROPIC_BASE_URL", "https://api.anthropic.com"),
             tools: Vec::new(),
+            only: None,
             content: Vec::new(),
             web_search: options.get("web_search").is_some_and(|v| v == "true"),
             thinking: options.get("thinking").is_some_and(|v| v == "true"),
@@ -216,6 +219,10 @@ impl LLMEngine for Anthropic {
         if let Some(tool) = self.tools.iter_mut().find(|tool| tool.name == name) {
             tool.partial = Some(callback);
         }
+    }
+
+    fn offer_only(&mut self, tools: Option<Vec<String>>) {
+        self.only = tools;
     }
 
     fn register_tool(&mut self, name: &str, definition: json, callback: ToolCallback) {

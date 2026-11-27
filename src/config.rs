@@ -24,6 +24,8 @@ pub struct Config {
     pub no_draw_progress: bool,
     pub pen: String,
     pub no_select_pen: bool,
+    /// Write notes with whatever pen is selected, never opening the palette
+    pub keep_pen: bool,
     pub no_color: bool,
     pub stream: bool,
     pub input_png: Option<String>,
@@ -37,8 +39,44 @@ pub struct Config {
     pub web_search: bool,
     pub thinking: bool,
     pub thinking_tokens: u32,
+    /// For OpenAI-compatible engines: sent as reasoning_effort ("none" turns thinking off)
+    pub reasoning_effort: Option<String>,
     pub log_level: String,
     pub trigger_corner: String,
+    /// Whether a touch in the trigger corner asks for a reply. On a Paper Pro the upper
+    /// right corner is also where a notebook's close button is
+    pub corner_trigger: bool,
+    /// Trigger when the pen has been lifted for this many seconds after writing
+    pub trigger_on_pause: Option<u32>,
+    /// Two quick taps of the Marker's eraser end ask for a reply at once
+    pub summon_with_eraser: bool,
+    /// What ghostwriter remembers of what it wrote before: off, notebook or page
+    pub memory: String,
+    /// How many earlier notes it is reminded of
+    pub memory_entries: u32,
+    /// Where the memories are kept, a file per notebook
+    pub memory_dir: String,
+    /// How big notes and tables are written: small, medium, large, or a percentage
+    pub text_size: String,
+    /// Refresh the screen after a reply is written, so its ink settles and ghosting clears
+    pub refresh_after_reply: bool,
+    /// How: "area" (only where it was written, as soon as each part is written) or "page" (the
+    /// whole screen, once the reply is done)
+    pub refresh_style: String,
+    /// When an answer does not fit below the writing: shrink (write it smaller), scroll (scroll
+    /// the page up to make room) or next_page (write it on the next page, a new one after the last)
+    pub when_full: String,
+    /// Where pictures (character portraits) are made: the portrait server on the PC, e.g.
+    /// http://192.168.1.10:7861. Unset, it is the model's server on port 7861.
+    pub image_url: Option<String>,
+    /// In a game (D&D mode): after each reply, the illustrator looks at the page and draws a map
+    /// or a portrait on the next page when one would help. The panel's map and portrait buttons
+    /// work either way.
+    pub draw_maps: bool,
+    /// Maps and portraits go to the notebook's companion PDF (made on the PC and sent through
+    /// the reMarkable cloud), in full colour, rather than being drawn in the notebook. A battle
+    /// map with people moved is a new page of it.
+    pub companion: bool,
     // Simulation/test mode options
     pub test_mode: Option<String>,
     pub test_device_model: Option<DeviceModel>,
@@ -63,6 +101,7 @@ impl Default for Config {
             no_draw_progress: false,
             pen: "fineliner".to_string(),
             no_select_pen: false,
+            keep_pen: false,
             no_color: false,
             stream: false,
             input_png: None,
@@ -76,8 +115,22 @@ impl Default for Config {
             web_search: false,
             thinking: false,
             thinking_tokens: 5000,
+            reasoning_effort: None,
             log_level: "info".to_string(),
             trigger_corner: "UR".to_string(),
+            corner_trigger: true,
+            trigger_on_pause: None,
+            summon_with_eraser: true,
+            memory: "notebook".to_string(),
+            memory_entries: 12,
+            memory_dir: "/home/root/ghostwriter/memory".to_string(),
+            text_size: "medium".to_string(),
+            refresh_after_reply: true,
+            refresh_style: "area".to_string(),
+            when_full: "shrink".to_string(),
+            image_url: None,
+            draw_maps: true,
+            companion: true,
             // Simulation/test mode defaults
             test_mode: None,
             test_device_model: None,

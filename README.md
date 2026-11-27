@@ -1,3 +1,57 @@
+# reMarkable AI Assistant
+
+An AI assistant inside the normal notebooks of a **reMarkable Paper Pro**, writing back in handwriting. It is built on [ghostwriter](https://github.com/awwaiid/ghostwriter) by Brock Wilcox, and runs against a local model in LM Studio on a PC on the same Wi-Fi.
+
+What it adds to ghostwriter:
+
+- **Notebook assistant** – answers questions and requests under your writing, or flags spelling, grammar, maths and logic mistakes in the margin. Pick the mode in the panel.
+- **Summoning and toolbar panel** – a double tap of the Marker's eraser, or the AI button in the notebook toolbar (a xovi/qmldiff patch), asks for a reply. The panel holds the settings: mode, pause, memory, text size, what happens when the page is full, and the refresh after a reply.
+- **Placement** – answers go under the newest writing, and rows are numbered for the model so that corrections land beside the right line. Circled or underlined writing is looked at first. Work can be marked ("mark them 8"), with a mark beside each answer.
+- **Memory** – what it wrote is remembered per notebook or per page.
+- **D&D game master mode**:
+  - **Dice** – real rolls, made on the tablet, never guessed by the model.
+  - **Characters** – characters made with rolled stats, and the official 5e character sheet filled in.
+  - **A second "illustrator" pass after each reply** – draws a battle or room map, or a portrait of a new character. Battle maps move their tokens as the fight goes on, and portraits keep a character looking the same, with IP-Adapter.
+  - **The companion PDF** – maps and portraits go, in full colour, into a companion PDF ("<notebook> - Maps and Portraits") beside the notebook, through the reMarkable cloud.
+- **Local refresh** – after each piece of text is written, only that part of the screen is refreshed.
+
+## Layout on the PC
+
+`startup.sh` expects this folder to sit inside an `AI-Assistant` folder that also holds the large pieces, which are not in this repository:
+
+```
+AI-Assistant/
+  startup.env        this machine's settings, e.g. TABLET=192.168.1.50
+  ghostwriter/       this repository
+  models/sdxl-turbo  stabilityai/sdxl-turbo (fp16), for portraits
+  models/ip-adapter  h94/IP-Adapter: sdxl_models/ip-adapter-plus_sdxl_vit-h.safetensors and models/image_encoder
+  python-libs/       diffusers 0.39 (pip install --target python-libs --no-deps diffusers==0.39.0)
+  bin/rmapi          rmapi, built from rmapi-src with patches/rmapi-pdf-page-list.patch
+  rmapi-src/         github.com/ddvk/rmapi (patched; see below)
+  data/              portraits, companion PDFs and the server log (made as it runs)
+```
+
+The portrait server (`tools/portrait_server.py`) runs on a Python that has torch with CUDA. The first time `startup.sh` runs, it asks for that Python and for the tablet's address, and keeps them in `AI-Assistant/startup.env` (run `startup.sh setup` to change them).
+
+`rmapi` needs the patch in `patches/rmapi-pdf-page-list.patch`. It makes `put --content-only` also update the document's page list, so that the companion PDF is updated in place, as the same document, with its new pages showing. Without it, either the tablet keeps showing the old pages, or (with `--force`) a tablet that has the PDF open sends back its old copy, and there are two.
+
+```sh
+git clone https://github.com/ddvk/rmapi AI-Assistant/rmapi-src
+cd AI-Assistant/rmapi-src && git checkout 74a8e2e && git apply ../ghostwriter/patches/rmapi-pdf-page-list.patch
+go build -o ../bin/rmapi .
+../bin/rmapi          # once: link it to your reMarkable account with the one-time code it asks for
+```
+
+Then start everything, and check the tablet, with:
+
+```sh
+AI-Assistant/ghostwriter/startup.sh          # or: status | stop | restart | logs
+```
+
+On the tablet, ghostwriter runs as a systemd service (`xovi/ghostwriter.service`), and `xovi/gwctl` is what the panel uses to change settings. The original ghostwriter README follows.
+
+---
+
 ## **MAIN IDEA**
 > An experiment for the reMarkable that watches what you write and, when prompted either with a gesture or some on-screen content, can write back to the screen. This is an exploration of various interactions through this handwriting+screen medium.
 

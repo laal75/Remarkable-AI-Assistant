@@ -1,0 +1,53 @@
+{
+  "name": "mark_work",
+  "description": "Mark the writer's answers to exercises (translations, sums, questions they answered): a tick is written beside each right answer and your short fix beside each wrong one, in the margin. Give one mark for every answer, in order from top to bottom.",
+  "internal_command": "mark_work",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "about": {
+        "type": "string",
+        "description": "The words of the request to mark them, as you read them"
+      },
+      "marks": {
+        "type": "array",
+        "description": "One mark per answer, top to bottom",
+        "items": {
+          "type": "object",
+          "properties": {
+            "item": {
+              "type": "string",
+              "description": "The exercise's number or letter, e.g. \"3\""
+            },
+            "row": {
+              "type": "integer",
+              "description": "The number of the row this answer is in, from the boxed numbers at the left edge of the image. Each answer is in its own row: the numbers go up by at least one from each answer to the next"
+            },
+            "near_y": {
+              "type": "integer",
+              "description": "How far down the 1024 px tall page the answer is, in px (its middle)"
+            },
+            "right": {
+              "type": "boolean",
+              "description": "Whether the answer is right (a reasonable translation counts as right)"
+            },
+            "fix": {
+              "type": "string",
+              "description": "For a wrong answer, what it should be, in at most 6 words, e.g. \"-> you (pl.) are doing\"; empty for a right one"
+            }
+          },
+          "required": [
+            "item",
+            "row",
+            "right",
+            "fix"
+          ]
+        }
+      }
+    },
+    "required": [
+      "about",
+      "marks"
+    ]
+  }
+}

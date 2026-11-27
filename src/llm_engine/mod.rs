@@ -51,8 +51,15 @@ pub trait LLMEngine: Send {
     fn add_text_content(&mut self, text: &str);
     fn add_image_content(&mut self, base64_image: &str);
     fn clear_content(&mut self);
+    /// Offer the model only these of the registered tools from now on (all of them, given None)
+    fn offer_only(&mut self, _tools: Option<Vec<String>>) {}
     /// Send the content to the model and run the tool it calls in response.
     fn execute<'a>(&'a mut self, cancellation: &'a GhostwriterCancellation, status_callback: Option<StatusCallback>) -> ExecuteFuture<'a>;
+}
+
+/// The registered tools that are offered to the model: those named in `only`, or all of them
+pub(crate) fn offered<'a>(tools: &'a [Tool], only: &'a Option<Vec<String>>) -> impl Iterator<Item = &'a Tool> + 'a {
+    tools.iter().filter(move |tool| only.as_ref().is_none_or(|only| only.contains(&tool.name)))
 }
 
 fn notify(status_callback: &mut Option<StatusCallback>, status: ModelExecutionStatus) {

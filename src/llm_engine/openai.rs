@@ -11,7 +11,11 @@ pub struct OpenAI {
     base_url: String,
     api_key: String,
     tools: Vec<Tool>,
+    /// The tools offered to the model, if not all of them
+    only: Option<Vec<String>>,
     content: Vec<json>,
+    /// Sent as reasoning_effort, if set: "none" turns a model's thinking off (LM Studio)
+    reasoning_effort: Option<String>,
 }
 
 impl OpenAI {
@@ -27,16 +31,20 @@ impl OpenAI {
     }
 
     fn request_body(&self) -> json {
-        json!({
+        let mut body = json!({
             "model": self.model,
             "messages": [{
                 "role": "user",
                 "content": self.content
             }],
-            "tools": self.tools.iter().map(Self::tool_definition_json).collect::<Vec<_>>(),
+            "tools": super::offered(&self.tools, &self.only).map(Self::tool_definition_json).collect::<Vec<_>>(),
             "tool_choice": "required",
             "parallel_tool_calls": false
-        })
+        });
+        if let Some(effort) = &self.reasoning_effort {
+            body["reasoning_effort"] = json!(effort);
+        }
+        body
     }
 
     /// The name and arguments of the first tool call in a response, if there is one.
@@ -58,8 +66,14 @@ impl LLMEngine for OpenAI {
             base_url: option_or_env_fallback(options, "base_url", "OPENAI_BASE_URL", "https://api.openai.com"),
             api_key: option_or_env(options, "api_key", "OPENAI_API_KEY")?,
             tools: Vec::new(),
+            only: None,
             content: Vec::new(),
+            reasoning_effort: options.get("reasoning_effort").filter(|effort| !effort.is_empty()).cloned(),
         })
+    }
+
+    fn offer_only(&mut self, tools: Option<Vec<String>>) {
+        self.only = tools;
     }
 
     fn register_tool(&mut self, name: &str, definition: json, callback: ToolCallback) {
@@ -128,6 +142,17 @@ mod tests {
 
         assert_eq!(name, "draw_text");
         assert_eq!(arguments, json!({"text": "4"}));
+    }
+
+    #[test]
+    fn reasoning_effort_is_sent_only_when_set() {
+        let mut options = OptionMap::new();
+        options.insert("model".to_string(), "m".to_string());
+        options.insert("api_key".to_string(), "k".to_string());
+        assert!(OpenAI::new(&options).unwrap().request_body().get("reasoning_effort").is_none());
+
+        options.insert("reasoning_effort".to_string(), "none".to_string());
+        assert_eq!(OpenAI::new(&options).unwrap().request_body()["reasoning_effort"], json!("none"));
     }
 
     #[test]

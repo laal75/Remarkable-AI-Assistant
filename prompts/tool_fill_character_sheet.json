@@ -1,0 +1,21 @@
+{
+  "name": "fill_character_sheet",
+  "description": "Write a character you made before (one in the CHARACTERS list) into the official D&D character sheet open on the screen: every box - scores, modifiers, saving throws, skills, hit points, armour class, attacks, gear and features - in handwriting. Use when the writer, on the official sheet, asks to fill it in or copy their character onto it.",
+  "internal_command": "fill_character_sheet",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "name": {
+        "type": "string",
+        "description": "The character's name, as in the CHARACTERS list"
+      },
+      "near_y": {
+        "type": "integer",
+        "description": "How far down the 1024 px tall page the request is, in px"
+      }
+    },
+    "required": [
+      "name"
+    ]
+  }
+}

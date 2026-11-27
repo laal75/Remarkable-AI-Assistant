@@ -329,13 +329,46 @@ impl Screenshot {
         // the nearest address above them.
         let opaque: Vec<u64> = candidates.iter().copied().filter(|&address| self.holds_opaque_pixels(&mem, address)).collect();
         let candidates = if opaque.is_empty() { candidates } else { opaque };
-        let nearest_above_dri = candidates.iter().copied().filter(|&address| address >= dri_end_address).min();
 
-        let address = nearest_above_dri
-            .or(candidates.first().copied())
-            .context("No screen buffer found in xochitl's memory")?;
+        // On 3.29.1 more than one opaque allocation of screen size turns up, none of them
+        // above the DRI mappings, and the first is not the screen. A page on e-ink is
+        // mostly white and grey, so the one with the most grey pixels is taken.
+        let scored: Vec<(u64, u32)> = candidates.iter().map(|&address| (address, self.grey_pixels(&mem, address))).collect();
+        debug!("Screen buffer candidates by grey pixels: {:x?}", scored);
+
+        let address = Self::pick_screen_buffer(&scored, dri_end_address).context("No screen buffer found in xochitl's memory")?;
         debug!("Screen buffer found at {:#x}", address);
         Ok(address)
+    }
+
+    /// Of the candidates, each with its count of grey pixels, the one most like a page:
+    /// the greyest, and of equally grey ones the nearest above the DRI mappings, else the first.
+    fn pick_screen_buffer(scored: &[(u64, u32)], dri_end_address: u64) -> Option<u64> {
+        let greyest = scored.iter().map(|&(_, grey)| grey).max()?;
+        let best: Vec<u64> = scored.iter().filter(|&&(_, grey)| grey == greyest).map(|&(address, _)| address).collect();
+        best.iter()
+            .copied()
+            .filter(|&address| address >= dri_end_address)
+            .min()
+            .or(best.first().copied())
+    }
+
+    /// How many of a sample of pixels at `address` are grey (equal red, green and blue).
+    /// Devices with other pixel formats have nothing to check, so all count.
+    fn grey_pixels(&self, mem: &File, address: u64) -> u32 {
+        const SAMPLES: u64 = 1024;
+
+        if self.bytes_per_pixel() != 4 {
+            return SAMPLES as u32;
+        }
+        let pixel_count = self.screen_width() as u64 * self.screen_height() as u64;
+        (0..SAMPLES)
+            .filter(|sample| {
+                let mut pixel = [0u8; 4];
+                let pixel_address = address + (sample * pixel_count / SAMPLES) * 4;
+                mem.read_exact_at(&mut pixel, pixel_address).is_ok() && pixel[0] == pixel[1] && pixel[1] == pixel[2]
+            })
+            .count() as u32
     }
 
     /// The addresses of every allocation in a process that could hold a screen of `screen_size` bytes.
@@ -510,6 +543,25 @@ impl Screenshot {
         }
     }
 
+    /// The screenshot as base64 PNG with the rows of writing numbered at the left edge, for the
+    /// model to say which row it means.
+    /// If `save_to` is given, the numbered image is saved there too.
+    pub fn numbered_base64(&self, rows: &[crate::note_layout::WrittenLine], save_to: Option<&str>) -> Result<String> {
+        match &self.mode {
+            ScreenshotMode::Real { pixels: Some(pixels), .. } => {
+                let mut numbered = pixels.clone();
+                crate::marking::number_rows(&mut numbered, rows);
+                let mut png_data = Vec::new();
+                image::codecs::png::PngEncoder::new(&mut png_data).write_image(numbered.as_raw(), numbered.width(), numbered.height(), image::ExtendedColorType::Rgb8)?;
+                if let Some(path) = save_to {
+                    std::fs::write(path, &png_data)?;
+                }
+                Ok(general_purpose::STANDARD.encode(png_data))
+            }
+            _ => self.base64(),
+        }
+    }
+
     /// Return the (r, g, b) pixel value at virtual coordinate (vx, vy) in the 768×1024 space.
     /// Returns None if no screenshot has been taken or the coordinate is off the page.
     pub fn get_pixel(&self, vx: u32, vy: u32) -> Option<(u8, u8, u8)> {
@@ -571,5 +623,22 @@ ffff96000000-ffff97000000 r--p 00000000 b3:02 1234                       /usr/li
         let candidates = Screenshot::screen_buffer_candidates(MAPS, SCREEN_SIZE, |_| None);
 
         assert!(candidates.is_empty());
+    }
+
+    #[test]
+    fn picks_the_greyest_candidate_wherever_it_is() {
+        // As on a Paper Pro on 3.29.1: an opaque allocation of noise comes first
+        let scored = [(0xffff52027010, 148), (0xffff7728d010, 861), (0xffff82a7a010, 3)];
+
+        assert_eq!(Screenshot::pick_screen_buffer(&scored, 0xffff881b9000), Some(0xffff7728d010));
+    }
+
+    #[test]
+    fn of_equally_grey_candidates_picks_the_nearest_above_the_dri_mappings() {
+        let scored = [(0x1000, 500), (0x9000, 500), (0x5000, 500)];
+
+        assert_eq!(Screenshot::pick_screen_buffer(&scored, 0x4000), Some(0x5000));
+        assert_eq!(Screenshot::pick_screen_buffer(&scored, 0xa000), Some(0x1000));
+        assert_eq!(Screenshot::pick_screen_buffer(&[], 0x4000), None);
     }
 }

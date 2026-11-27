@@ -1,0 +1,41 @@
+{
+  "name": "write_note",
+  "description": "Write a note on the page in handwriting. You only choose the words and which writing it is about; it is placed for you: a correction in the margin beside the line it corrects, an answer in the space below the writing (if there is not enough room, it is written smaller, further down the page, or on the next page, as set).",
+  "internal_command": "write_note",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "kind": {
+        "type": "string",
+        "enum": [
+          "correction",
+          "answer"
+        ],
+        "description": "correction: fixes a mistake in a line of writing. answer: replies to a question or request."
+      },
+      "about": {
+        "type": "string",
+        "description": "The words of the writing this note is about, as you read them"
+      },
+      "row": {
+        "type": "integer",
+        "description": "The number of the row the writing is in, from the boxed numbers at the left edge of the image"
+      },
+      "near_y": {
+        "type": "integer",
+        "description": "How far down the 1024 px tall page that writing is, in px (its middle)"
+      },
+      "text": {
+        "type": "string",
+        "description": "What to write. A correction: at most 4 words, like '-> 12, not 14'. An answer: one to three short sentences, or a list with one item per line (put a line break, \\n, between items), e.g. numbered sentences to translate; at most 10 lines."
+      }
+    },
+    "required": [
+      "kind",
+      "about",
+      "row",
+      "near_y",
+      "text"
+    ]
+  }
+}

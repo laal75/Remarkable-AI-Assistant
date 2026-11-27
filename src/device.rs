@@ -133,6 +133,22 @@ impl DeviceModel {
         }
     }
 
+    /// Where on the virtual page (768 x 1024) a pen digitizer position is
+    pub fn pen_input_to_virtual(&self, (x, y): (i32, i32)) -> (f32, f32) {
+        let (pen_width, pen_height) = self.pen_size();
+        let (page_width, page_height) = self.page_size();
+        let (area_width, area_height) = self.pen_area_size();
+        let (x_fraction, y_fraction) = match self.input_orientation() {
+            InputOrientation::Portrait => (x as f32 / pen_width as f32, y as f32 / pen_height as f32),
+            // The digitizer is rotated: its x axis runs up the page and its y axis across it.
+            InputOrientation::Rm2 => (y as f32 / pen_width as f32, 1.0 - x as f32 / pen_height as f32),
+        };
+        (
+            x_fraction * area_width as f32 / page_width as f32 * VIRTUAL_WIDTH as f32,
+            y_fraction * area_height as f32 / page_height as f32 * VIRTUAL_HEIGHT as f32,
+        )
+    }
+
     /// Framebuffer (width, height) in pixels, as stored in xochitl's memory.
     /// The reMarkable 2 stores it in landscape before firmware 3.24.
     pub fn framebuffer_size(&self) -> (u32, u32) {
@@ -243,5 +259,25 @@ mod tests {
         assert_eq!(DeviceModel::from_string("tatsu").unwrap(), DeviceModel::RemarkablePaperPure);
         assert_eq!(DeviceModel::from_string("move").unwrap(), DeviceModel::RemarkablePaperProMove);
         assert!(DeviceModel::from_string("kindle").is_err());
+    }
+}
+
+#[cfg(test)]
+mod pen_position_tests {
+    use super::*;
+
+    #[test]
+    fn pen_positions_come_back_to_where_they_were_aimed_on_the_page() {
+        let device = DeviceModel::RemarkablePaperPro;
+        let (pen_width, pen_height) = device.pen_size();
+        let (page_width, page_height) = device.page_size();
+        let (area_width, area_height) = device.pen_area_size();
+        for (x, y) in [(100.0f32, 200.0f32), (384.0, 512.0), (700.0, 980.0)] {
+            // As the pen aims at it when drawing
+            let input_x = x / VIRTUAL_WIDTH as f32 * page_width as f32 / area_width as f32 * pen_width as f32;
+            let input_y = y / VIRTUAL_HEIGHT as f32 * page_height as f32 / area_height as f32 * pen_height as f32;
+            let (back_x, back_y) = device.pen_input_to_virtual((input_x.round() as i32, input_y.round() as i32));
+            assert!((back_x - x).abs() < 0.5 && (back_y - y).abs() < 0.5, "{x},{y} came back as {back_x},{back_y}");
+        }
     }
 }

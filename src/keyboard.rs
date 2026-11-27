@@ -115,6 +115,8 @@ pub struct Keyboard {
     /// The key for each character, and whether it needs shift
     key_map: HashMap<char, (EvdevKey, bool)>,
     progress_count: u32,
+    /// How many new lines the progress note starts with, to move it down the page
+    progress_lead: u32,
     no_draw_progress: bool,
     /// How long to wait after each key. xochitl on a Paper Pro (firmware 3.29) takes
     /// every key at 7 ms apart and loses about one in twenty at 5 ms.
@@ -129,6 +131,7 @@ impl Keyboard {
             device,
             key_map: Self::create_key_map(),
             progress_count: 0,
+            progress_lead: 0,
             no_draw_progress,
             key_delay: time::Duration::from_millis(10),
         })
@@ -273,6 +276,41 @@ impl Keyboard {
         Ok(())
     }
 
+    /// Whether progress notes are really typed: there is a keyboard, and progress is shown
+    pub fn is_live(&self) -> bool {
+        self.device.is_some() && !self.no_draw_progress
+    }
+
+    /// Type the progress note afresh: `lead` new lines, to move it down the page, then
+    /// `word` and `dots` dots. Whatever was typed as progress before is erased first.
+    pub fn progress_note(&mut self, lead: u32, word: &str, dots: u32) -> Result<()> {
+        if self.no_draw_progress {
+            return Ok(());
+        }
+        self.progress_end()?;
+        self.progress_lead = lead;
+        self.progress(&format!("{}{word}{}", "\n".repeat(lead as usize), ".".repeat(dots as usize)))
+    }
+
+    /// Make the progress note `word` followed by exactly `dots` dots, typing or erasing only
+    /// the dots that differ from the `typed_dots` there are. If the note is not that word
+    /// and that many dots, it is typed afresh, as far down the page as before.
+    pub fn progress_dots(&mut self, word: &str, dots: u32, typed_dots: u32) -> Result<()> {
+        if self.no_draw_progress {
+            return Ok(());
+        }
+        if self.progress_count != self.progress_lead + word.len() as u32 + typed_dots {
+            return self.progress_note(self.progress_lead, word, dots);
+        }
+        if dots > typed_dots {
+            self.progress(&".".repeat((dots - typed_dots) as usize))
+        } else {
+            self.string_to_keypresses(&"\x08".repeat((typed_dots - dots) as usize))?;
+            self.progress_count = self.progress_lead + word.len() as u32 + dots;
+            Ok(())
+        }
+    }
+
     /// Erase the progress notes typed so far.
     pub fn progress_end(&mut self) -> Result<()> {
         if self.no_draw_progress {
@@ -281,6 +319,7 @@ impl Keyboard {
         // Send a backspace for each character of the notes
         self.string_to_keypresses(&"\x08".repeat(self.progress_count as usize))?;
         self.progress_count = 0;
+        self.progress_lead = 0;
         Ok(())
     }
 }

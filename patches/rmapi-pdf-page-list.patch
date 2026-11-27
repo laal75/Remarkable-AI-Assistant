@@ -1,0 +1,121 @@
+diff --git a/api/sync15/apictx.go b/api/sync15/apictx.go
+index a8e5333..58d5e1c 100644
+--- a/api/sync15/apictx.go
++++ b/api/sync15/apictx.go
+@@ -2,7 +2,10 @@ package sync15
+ 
+ import (
+ 	"archive/zip"
++	"bytes"
++	"crypto/sha256"
+ 	"encoding/hex"
++	"encoding/json"
+ 	"errors"
+ 	"fmt"
+ 	"io"
+@@ -18,6 +21,7 @@ import (
+ 	"github.com/juruen/rmapi/model"
+ 	"github.com/juruen/rmapi/transport"
+ 	"github.com/juruen/rmapi/util"
++	pdf "github.com/unidoc/unipdf/v3/model"
+ )
+ 
+ // An ApiCtx allows you interact with the remote reMarkable API
+@@ -451,6 +455,14 @@ func (ctx *ApiCtx) ReplaceDocumentFile(docId, sourceDocPath string, notify bool)
+ 		fileEntry.Hash = hashStr
+ 		fileEntry.Size = size
+ 
++		// A PDF with more (or fewer) pages than before: its page list too, or the tablet goes
++		// on showing the old pages
++		if ext == "pdf" {
++			if err := updatePdfPageList(ctx.blobStorage, doc, sourceDocPath); err != nil {
++				return err
++			}
++		}
++
+ 		if err := doc.Rehash(); err != nil {
+ 			return err
+ 		}
+@@ -506,3 +518,82 @@ func (ctx *ApiCtx) SyncComplete() error {
+ 	}
+ 	return nil
+ }
++
++// updatePdfPageList makes a PDF document's page list (its .content) fit the PDF that replaced
++// its own: the pages it had are kept, with their ids (and so any notes written on them), new
++// ones are added after them, and the page counts and size are set.
++func updatePdfPageList(storage *BlobStorage, doc *BlobDoc, pdfPath string) error {
++	var contentEntry *Entry
++	for _, f := range doc.Files {
++		if strings.HasSuffix(f.DocumentID, ".content") {
++			contentEntry = f
++			break
++		}
++	}
++	if contentEntry == nil {
++		return nil
++	}
++
++	file, err := os.Open(pdfPath)
++	if err != nil {
++		return err
++	}
++	reader, err := pdf.NewPdfReader(file)
++	if err != nil {
++		file.Close()
++		return err
++	}
++	numPages, err := reader.GetNumPages()
++	file.Close()
++	if err != nil {
++		return err
++	}
++
++	r, err := storage.GetReader(contentEntry.Hash, contentEntry.DocumentID)
++	if err != nil {
++		return err
++	}
++	raw, err := io.ReadAll(r)
++	r.Close()
++	if err != nil {
++		return err
++	}
++	content := map[string]interface{}{}
++	if err := json.Unmarshal(raw, &content); err != nil {
++		return err
++	}
++
++	pages, _ := content["pages"].([]interface{})
++	for len(pages) < numPages {
++		pages = append(pages, uuid.New().String())
++	}
++	redirect, _ := content["redirectionPageMap"].([]interface{})
++	for len(redirect) < len(pages) {
++		redirect = append(redirect, len(redirect))
++	}
++	if _, newer := content["cPages"]; newer {
++		log.Warning.Printf("%s has a newer page list (cPages): only its page counts are set", contentEntry.DocumentID)
++	} else {
++		content["pages"] = pages
++		content["redirectionPageMap"] = redirect
++	}
++	content["pageCount"] = numPages
++	content["originalPageCount"] = numPages
++	if info, err := os.Stat(pdfPath); err == nil {
++		content["sizeInBytes"] = strconv.FormatInt(info.Size(), 10)
++	}
++
++	updated, err := json.MarshalIndent(content, "", "    ")
++	if err != nil {
++		return err
++	}
++	sum := sha256.Sum256(updated)
++	hash := hex.EncodeToString(sum[:])
++	if err := storage.UploadBlob(hash, contentEntry.DocumentID, bytes.NewReader(updated)); err != nil {
++		return err
++	}
++	contentEntry.Hash = hash
++	contentEntry.Size = int64(len(updated))
++	log.Info.Printf("page list of %s: %d pages", contentEntry.DocumentID, numPages)
++	return nil
++}

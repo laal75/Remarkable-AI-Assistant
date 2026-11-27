@@ -1,0 +1,12 @@
+[Unit]
+Description=Start xovi (AppLoad, the AI toolbar button) at boot, with safety nets
+After=xochitl.service
+# /home is encrypted and mounted a moment into the boot; everything here lives on it
+RequiresMountsFor=/home/root
+
+[Service]
+Type=simple
+ExecStart=/home/root/ghostwriter/xovi-autostart.sh
+
+[Install]
+WantedBy=multi-user.target

@@ -13,10 +13,15 @@ use crate::embedded_assets::get_uinput_module_data;
 
 pub type OptionMap = HashMap<String, String>;
 
-/// Parse an SVG, with the system fonts available for any text in it.
+/// A handwriting font, for notes that should look written by hand (SIL Open Font License, fonts/OFL.txt)
+pub const HANDWRITING_FONT: &str = "Patrick Hand";
+const HANDWRITING_FONT_DATA: &[u8] = include_bytes!("../fonts/PatrickHand-Regular.ttf");
+
+/// Parse an SVG, with the system fonts and the handwriting font available for any text in it.
 pub fn parse_svg(svg_data: &str) -> Result<Tree> {
     let mut fontdb = fontdb::Database::new();
     fontdb.load_system_fonts();
+    fontdb.load_font_data(HANDWRITING_FONT_DATA.to_vec());
     let options = Options {
         fontdb: Arc::new(fontdb),
         ..Options::default()
@@ -26,7 +31,7 @@ pub fn parse_svg(svg_data: &str) -> Result<Tree> {
 
 /// Render an SVG scaled to fill a `width` x `height` pixmap.
 /// An SVG that fails to parse is replaced by a small "ERROR!" marker.
-fn render_svg(svg_data: &str, width: u32, height: u32) -> Result<Pixmap> {
+pub fn render_svg(svg_data: &str, width: u32, height: u32) -> Result<Pixmap> {
     let tree = match parse_svg(svg_data) {
         Ok(tree) => tree,
         Err(e) => {

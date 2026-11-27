@@ -1,6 +1,6 @@
 use anyhow::{Context, Result};
 use evdev::EventType as EvdevEventType;
-use evdev::{Device, InputEvent};
+use evdev::{Device, InputEvent, KeyCode};
 use log::{debug, info};
 use resvg::usvg;
 use std::sync::Mutex;
@@ -300,6 +300,75 @@ impl Pen {
             let mut last_lifted = LAST_LIFTED.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             let strokes = last_lifted.map_or(0, |(_, strokes)| strokes);
             *last_lifted = Some((Instant::now(), strokes + 1));
+        }
+        Ok(())
+    }
+
+    /// Rub out everything inside each rectangle (left, top, right, bottom, in page pixels) with
+    /// the Marker's eraser end: back and forth across it, a few pixels apart, in one stroke each.
+    pub fn erase_rects(&mut self, rects: &[(f32, f32, f32, f32)]) -> Result<()> {
+        /// How far apart the passes are, in page pixels: well under the eraser's width
+        const PASS: f32 = 3.0;
+        for &(left, top, right, bottom) in rects {
+            if right <= left || bottom <= top {
+                continue;
+            }
+            self.wait_while_writers_pen_is_near();
+            let start = self.virtual_point_to_input((left, top));
+            self.eraser_down_at(start)?;
+            sleep(Duration::from_millis(8));
+            let mut y = top;
+            let mut rightwards = true;
+            while y <= bottom {
+                let (from, to) = if rightwards { (left, right) } else { (right, left) };
+                let steps = ((right - left) / 4.0).ceil().max(1.0) as usize;
+                for step in 0..=steps {
+                    let x = from + (to - from) * step as f32 / steps as f32;
+                    self.goto_xy(self.virtual_point_to_input((x, y)))?;
+                    if step % 4 == 0 {
+                        sleep(Duration::from_millis(1));
+                    }
+                }
+                y += PASS;
+                rightwards = !rightwards;
+            }
+            self.eraser_up()?;
+            sleep(Duration::from_millis(20));
+        }
+        Ok(())
+    }
+
+    /// Put the eraser end down at a point in input space, hovering there first
+    fn eraser_down_at(&mut self, (x, y): (i32, i32)) -> Result<()> {
+        if let Some(device) = &mut self.device {
+            device.send_events(&[
+                InputEvent::new(EvdevEventType::ABSOLUTE.0, 0, x),        // ABS_X
+                InputEvent::new(EvdevEventType::ABSOLUTE.0, 1, y),        // ABS_Y
+                InputEvent::new(EvdevEventType::KEY.0, 321, 1),           // BTN_TOOL_RUBBER
+                InputEvent::new(EvdevEventType::KEY.0, 330, 0),           // BTN_TOUCH (not yet)
+                InputEvent::new(EvdevEventType::ABSOLUTE.0, 24, 0),       // ABS_PRESSURE = 0
+                InputEvent::new(EvdevEventType::ABSOLUTE.0, 25, 100),     // ABS_DISTANCE far
+                InputEvent::new(EvdevEventType::SYNCHRONIZATION.0, 0, 0), // SYN_REPORT
+            ])?;
+            device.send_events(&[
+                InputEvent::new(EvdevEventType::KEY.0, 330, 1),           // BTN_TOUCH
+                InputEvent::new(EvdevEventType::ABSOLUTE.0, 24, 2630),    // ABS_PRESSURE (max)
+                InputEvent::new(EvdevEventType::ABSOLUTE.0, 25, 0),       // ABS_DISTANCE = 0
+                InputEvent::new(EvdevEventType::SYNCHRONIZATION.0, 0, 0), // SYN_REPORT
+            ])?;
+        }
+        Ok(())
+    }
+
+    fn eraser_up(&mut self) -> Result<()> {
+        if let Some(device) = &mut self.device {
+            device.send_events(&[
+                InputEvent::new(EvdevEventType::ABSOLUTE.0, 24, 0),       // ABS_PRESSURE
+                InputEvent::new(EvdevEventType::ABSOLUTE.0, 25, 100),     // ABS_DISTANCE
+                InputEvent::new(EvdevEventType::KEY.0, 330, 0),           // BTN_TOUCH
+                InputEvent::new(EvdevEventType::KEY.0, 321, 0),           // BTN_TOOL_RUBBER
+                InputEvent::new(EvdevEventType::SYNCHRONIZATION.0, 0, 0), // SYN_REPORT
+            ])?;
         }
         Ok(())
     }
@@ -932,6 +1001,7 @@ impl Pen {
         let Some(&first) = stroke.points.first() else {
             return Ok(());
         };
+        self.wait_while_writers_pen_is_near();
         self.goto_xy_with_pressure(self.virtual_point_to_input(first), stroke.pressure)?;
         sleep(timing.after_down);
 
@@ -950,6 +1020,35 @@ impl Pen {
         self.pen_up()?;
         sleep(timing.after_up);
         Ok(())
+    }
+
+    /// Whether the writer's own Marker is near the screen. Ghostwriter draws by sending pen
+    /// events through the Marker's own device, so where the Marker hovers, xochitl gets both,
+    /// and draws lines from ghostwriter's strokes to the Marker's tip. Between strokes,
+    /// with ghostwriter's own pen lifted, the device only says a pen or eraser is in range
+    /// when it is the Marker.
+    fn writers_pen_is_near(&self) -> bool {
+        self.device.as_ref().is_some_and(|device| {
+            device
+                .get_key_state()
+                .is_ok_and(|keys| keys.contains(KeyCode::BTN_TOOL_PEN) || keys.contains(KeyCode::BTN_TOOL_RUBBER))
+        })
+    }
+
+    /// Before a stroke, wait for the writer's Marker to move away from the screen, if it is near.
+    fn wait_while_writers_pen_is_near(&self) {
+        const AT_MOST: Duration = Duration::from_secs(120);
+        if !self.writers_pen_is_near() {
+            return;
+        }
+        info!("The pen is near the screen: waiting for it to move away before drawing more");
+        let started = Instant::now();
+        while self.writers_pen_is_near() && started.elapsed() < AT_MOST {
+            sleep(Duration::from_millis(50));
+        }
+        // A moment more, for its last hover to be over
+        sleep(Duration::from_millis(200));
+        info!("The pen has moved away after {:?}: drawing on", started.elapsed());
     }
 
     /// The point a little short of the end of a stroke, for a pen that needs one there.

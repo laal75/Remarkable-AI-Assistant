@@ -132,6 +132,19 @@ pub struct Touch {
     trigger_corner: TriggerCorner,
 }
 
+/// Whether the tool selected in the Paper Pro's palette writes with a pen: false when the
+/// palette shows the text tool, the eraser or the selection tool selected. When the palette
+/// is closed, or the screen cannot be read, it is taken to be a pen.
+pub fn pen_tool_selected() -> bool {
+    !matches!(selected_palette_tool(), Some(tool) if tool >= 2)
+}
+
+/// The tool selected in the Paper Pro's palette, counting from 0 at the top: 0 and 1 are
+/// the pens, 2 text, 3 the eraser, 4 selection. None when the palette is closed.
+pub fn selected_palette_tool() -> Option<u32> {
+    Palette::new().ok().and_then(|palette| palette.selected_tool())
+}
+
 /// What the Paper Pro's tool palette is showing, read off the screen.
 /// Positions are in screen pixels, measured on firmware 3.29.
 struct Palette {

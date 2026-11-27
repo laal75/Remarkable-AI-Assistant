@@ -29,6 +29,32 @@ pub fn load_config(filename: &str) -> Result<String> {
     }
 }
 
+/// The tools a prompt file names in its "tools" list; draw_text and draw_svg if it names none.
+pub fn prompt_tools(prompt_file: &str) -> Result<Vec<String>> {
+    let prompt: serde_json::Value = serde_json::from_str(prompt_file)?;
+    match prompt["tools"].as_array() {
+        Some(tools) => Ok(tools.iter().filter_map(|tool| tool.as_str().map(str::to_string)).collect()),
+        None => Ok(vec!["draw_text".to_string(), "draw_svg".to_string()]),
+    }
+}
+
+/// The prompt for the second look at the page, after the reply (the illustrator's, in a game), if
+/// the prompt named `prompt_name` has one: a file of that name beside it, or else the bundled one
+pub fn illustrator_prompt(prompt_name: &str) -> Option<String> {
+    let prompt: serde_json::Value = serde_json::from_str(&load_config(prompt_name).ok()?).ok()?;
+    let name = prompt["illustrator"].as_str()?.to_string();
+    let beside = std::path::Path::new(prompt_name).parent().map(|dir| dir.join(&name)).filter(|path| path.exists());
+    Some(beside.map(|path| path.to_string_lossy().to_string()).unwrap_or(name))
+}
+
+/// Whether the prompt named `prompt_name` lets the model type text, which needs a text cursor
+pub fn prompt_types_text(prompt_name: &str) -> bool {
+    load_config(prompt_name)
+        .and_then(|prompt| prompt_tools(&prompt))
+        .map(|tools| tools.iter().any(|tool| tool == "draw_text"))
+        .unwrap_or(true)
+}
+
 /// A prompt or tool definition as it should read for a display that ghostwriter can
 /// draw on in colour. The bundled ones are written for a black and white display; where
 /// they say so in these words they are changed, and anything else is left as it is.
@@ -43,6 +69,13 @@ pub fn for_colour_display(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prompts_name_the_tools_they_offer() {
+        assert_eq!(prompt_tools(r#"{"prompt": "p", "tools": ["draw_svg", "stay_quiet"]}"#).unwrap(), vec!["draw_svg", "stay_quiet"]);
+        assert_eq!(prompt_tools(r#"{"prompt": "p"}"#).unwrap(), vec!["draw_text", "draw_svg"]);
+        assert!(prompt_types_text("general.json"));
+    }
 
     #[test]
     fn the_bundled_prompts_can_be_told_about_colour() {

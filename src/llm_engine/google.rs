@@ -11,6 +11,8 @@ pub struct Google {
     base_url: String,
     api_key: String,
     tools: Vec<Tool>,
+    /// The tools offered to the model, if not all of them
+    only: Option<Vec<String>>,
     content: Vec<json>,
 }
 
@@ -29,7 +31,7 @@ impl Google {
                 "role": "user",
                 "parts": self.content
             }],
-            "tools": [{ "function_declarations": self.tools.iter().map(Self::tool_definition_json).collect::<Vec<_>>() }],
+            "tools": [{ "function_declarations": super::offered(&self.tools, &self.only).map(Self::tool_definition_json).collect::<Vec<_>>() }],
             "tool_config": {
                 "function_calling_config": {
                     "mode": "ANY"
@@ -53,8 +55,13 @@ impl LLMEngine for Google {
             base_url: option_or_env_fallback(options, "base_url", "GOOGLE_BASE_URL", "https://generativelanguage.googleapis.com"),
             api_key: option_or_env(options, "api_key", "GOOGLE_API_KEY")?,
             tools: Vec::new(),
+            only: None,
             content: Vec::new(),
         })
+    }
+
+    fn offer_only(&mut self, tools: Option<Vec<String>>) {
+        self.only = tools;
     }
 
     fn register_tool(&mut self, name: &str, definition: json, callback: ToolCallback) {
