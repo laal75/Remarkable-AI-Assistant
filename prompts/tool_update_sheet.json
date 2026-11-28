@@ -1,0 +1,29 @@
+{
+  "name": "update_sheet",
+  "description": "Bring the character sheet on the screen up to date: the boxes that changed since it was written (hit points, money, gear, level and so on) are rubbed out and written again. Use when the player, on their character sheet, asks for it to be updated or fixed. A box written wrongly or messily (the player circles it, or says it is wrong) is named in boxes, to be rubbed out and written again even if nothing changed.",
+  "internal_command": "update_sheet",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "name": {
+        "type": "string",
+        "description": "The character's name, as in CHARACTERS"
+      },
+      "boxes": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "Boxes to write again anyway: AC, hit points, current hit points, hit point maximum, money, features, gear, level, XP, attacks, or everything"
+      },
+      "text": {
+        "type": "string",
+        "description": "What to say on the page if there is nothing to write again. May be empty."
+      },
+      "near_y": {
+        "type": "integer",
+        "description": "How far down the 1024 px tall page the player's writing is, in px"
+      }
+    }
+  }
+}

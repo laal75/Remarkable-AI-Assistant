@@ -163,7 +163,7 @@ check_tablet() {
     local report
     report="$(ssh -o BatchMode=yes -o ConnectTimeout=5 "root@$TABLET" "
         echo service=\$(systemctl is-active ghostwriter)
-        echo settings=\$(/home/root/ghostwriter/gwctl status 2>/dev/null)
+        echo settings=\$(/home/root/ghostwriter/gwctl show 2>/dev/null)
         base=\$(sed -n 's/^engine_base_url *= *\"\\(.*\\)\"/\\1/p' /home/root/.ghostwriter.toml)
         echo base=\$base
         host=\$(echo \$base | sed 's|^[a-z]*://||; s|[:/].*||')

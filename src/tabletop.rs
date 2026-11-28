@@ -201,6 +201,88 @@ pub fn hit_die(class: &str) -> u32 {
     }
 }
 
+/// What a class has at first level, by the rules: its features, its armour, weapon and tool
+/// proficiencies, and the dice its starting gold is rolled with (times 10, but for a monk)
+struct ClassRules {
+    names: &'static [&'static str],
+    features: &'static [&'static str],
+    proficiencies: &'static [&'static str],
+    gold_dice: u32,
+}
+
+const CLASS_RULES: [ClassRules; 12] = [
+    ClassRules { names: &["barbarian"], features: &["Rage (2 a day, +2 damage)", "Unarmoured Defence"], proficiencies: &["Light and medium armour, shields", "Simple and martial weapons"], gold_dice: 2 },
+    ClassRules { names: &["bard"], features: &["Spellcasting (Charisma)", "Bardic Inspiration (d6)"], proficiencies: &["Light armour", "Simple weapons, hand crossbows, longswords, rapiers, shortswords", "Three musical instruments"], gold_dice: 5 },
+    ClassRules { names: &["cleric"], features: &["Spellcasting (Wisdom)", "Divine Domain"], proficiencies: &["Light and medium armour, shields", "Simple weapons"], gold_dice: 5 },
+    ClassRules { names: &["druid"], features: &["Druidic", "Spellcasting (Wisdom)"], proficiencies: &["Light and medium armour, shields (not metal)", "Clubs, daggers, darts, javelins, maces, quarterstaffs, scimitars, sickles, slings, spears", "Herbalism kit"], gold_dice: 2 },
+    ClassRules { names: &["fighter"], features: &["Fighting Style", "Second Wind (1d10 + level)"], proficiencies: &["All armour, shields", "Simple and martial weapons"], gold_dice: 5 },
+    ClassRules { names: &["monk"], features: &["Unarmoured Defence", "Martial Arts (d4)"], proficiencies: &["Simple weapons, shortswords", "One artisan's tool or instrument"], gold_dice: 5 },
+    ClassRules { names: &["paladin"], features: &["Divine Sense", "Lay on Hands (5 x level hit points)"], proficiencies: &["All armour, shields", "Simple and martial weapons"], gold_dice: 5 },
+    ClassRules { names: &["ranger"], features: &["Favoured Enemy", "Natural Explorer"], proficiencies: &["Light and medium armour, shields", "Simple and martial weapons"], gold_dice: 5 },
+    ClassRules { names: &["rogue"], features: &["Expertise", "Sneak Attack (1d6)", "Thieves' Cant"], proficiencies: &["Light armour", "Simple weapons, hand crossbows, longswords, rapiers, shortswords", "Thieves' tools"], gold_dice: 4 },
+    ClassRules { names: &["sorcerer"], features: &["Spellcasting (Charisma)", "Sorcerous Origin"], proficiencies: &["Daggers, darts, slings, quarterstaffs, light crossbows"], gold_dice: 3 },
+    ClassRules { names: &["warlock"], features: &["Otherworldly Patron", "Pact Magic (Charisma)"], proficiencies: &["Light armour", "Simple weapons"], gold_dice: 4 },
+    ClassRules { names: &["wizard"], features: &["Spellcasting (Intelligence)", "Arcane Recovery"], proficiencies: &["Daggers, darts, slings, quarterstaffs, light crossbows"], gold_dice: 4 },
+];
+
+/// What a race has, by the rules: its languages and its traits. In order, so that "half-elf"
+/// is found before "elf".
+const RACE_RULES: [(&str, &[&str], &[&str]); 9] = [
+    ("half-elf", &["Common", "Elvish", "one more of your choice"], &["Darkvision 60 ft", "Fey Ancestry"]),
+    ("half-orc", &["Common", "Orc"], &["Darkvision 60 ft", "Relentless Endurance", "Savage Attacks"]),
+    ("elf", &["Common", "Elvish"], &["Darkvision 60 ft", "Fey Ancestry", "Trance", "Keen Senses"]),
+    ("dwarf", &["Common", "Dwarvish"], &["Darkvision 60 ft", "Dwarven Resilience", "Stonecunning"]),
+    ("halfling", &["Common", "Halfling"], &["Lucky", "Brave", "Halfling Nimbleness"]),
+    ("gnome", &["Common", "Gnomish"], &["Darkvision 60 ft", "Gnome Cunning"]),
+    ("tiefling", &["Common", "Infernal"], &["Darkvision 60 ft", "Hellish Resistance", "Infernal Legacy"]),
+    ("dragonborn", &["Common", "Draconic"], &["Draconic Ancestry", "Breath Weapon", "Damage Resistance"]),
+    ("human", &["Common", "one more of your choice"], &[]),
+];
+
+impl CharacterRequest {
+    /// The request with what the model left out and the rules say (for the class and race it
+    /// names) put in: features, proficiencies, languages, and starting gold rolled for real
+    pub fn with_the_rules_filled_in(mut self) -> CharacterRequest {
+        let class = self.class.to_ascii_lowercase();
+        let race = self.race.to_ascii_lowercase();
+        let class_rules = CLASS_RULES.iter().find(|rules| rules.names.iter().any(|name| class.contains(name)));
+        let race_rules = RACE_RULES.iter().find(|(name, _, _)| race.contains(name));
+        let mut added = Vec::new();
+        if self.features.is_empty() {
+            let from_class = class_rules.map(|rules| rules.features).unwrap_or_default();
+            let from_race = race_rules.map(|(_, _, traits)| *traits).unwrap_or_default();
+            self.features = from_class.iter().chain(from_race).map(|feature| feature.to_string()).collect();
+            if !self.features.is_empty() {
+                added.push("features");
+            }
+        }
+        if self.proficiencies.is_empty() {
+            if let Some(rules) = class_rules {
+                self.proficiencies = rules.proficiencies.iter().map(|proficiency| proficiency.to_string()).collect();
+                added.push("proficiencies");
+            }
+        }
+        if self.languages.is_empty() {
+            if let Some((_, languages, _)) = race_rules {
+                self.languages = languages.iter().map(|language| language.to_string()).collect();
+                added.push("languages");
+            }
+        }
+        if self.gold.is_none() {
+            if let Some(rules) = class_rules {
+                let rolled: u32 = (0..rules.gold_dice).map(|_| roll_die(4)).sum();
+                let monk = rules.names.contains(&"monk");
+                self.gold = Some(if monk { rolled } else { rolled * 10 });
+                added.push("gold");
+            }
+        }
+        if !added.is_empty() {
+            log::info!("Filled in from the rules for a {} {}: {}", self.race, self.class, added.join(", "));
+        }
+        self
+    }
+}
+
 /// A weapon a character carries
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Weapon {
@@ -216,6 +298,8 @@ pub struct Weapon {
 #[serde(default)]
 pub struct CharacterRequest {
     pub name: String,
+    /// Who plays them
+    pub player: String,
     /// Male, female, or as the player says: kept, so that portraits and the story get it right
     pub sex: String,
     /// How they look (face, hair, build, clothes), for portraits
@@ -245,6 +329,12 @@ pub struct CharacterRequest {
     pub gold: Option<u32>,
     /// Scores the character already has (STR to CHA, bonuses included): used as they are, not rolled
     pub scores: Option<[u32; 6]>,
+    /// The abilities (STR to CHA) whose scores were given, not rolled
+    pub given: Vec<String>,
+}
+
+fn one() -> i32 {
+    1
 }
 
 /// A character, rolled up
@@ -255,14 +345,22 @@ pub struct Character {
     pub scores: [u32; 6],
     /// The six scores as rolled, highest first
     pub rolled: Vec<u32>,
+    /// Their most hit points, the house rule's multiplier included
     pub hit_points: i32,
     pub armor_class: u32,
     pub proficiency: i32,
+    /// How many times the rules' hit points they have, by the campaign's house rule (1: as the rules have it)
+    #[serde(default = "one")]
+    pub hit_point_multiplier: i32,
+    /// Hit points, experience, money and so on, as the game goes on
+    #[serde(default)]
+    pub state: crate::play::PlayState,
 }
 
 impl Character {
     /// Roll a character up: six scores, the highest to the abilities the model put first
     pub fn roll(request: CharacterRequest) -> Character {
+        let request = request.with_the_rules_filled_in();
         // A character who has scores already keeps them
         if let Some(scores) = request.scores {
             let mut character = Self::from_scores(CharacterRequest { ability_order: ABILITIES.iter().map(|a| a.to_string()).collect(), bonuses: Vec::new(), ..request }, &scores);
@@ -302,7 +400,42 @@ impl Character {
         let hit_points = (die + constitution + (level as i32 - 1) * (die / 2 + 1 + constitution)).max(1);
         let armor_class = request.armor_class.unwrap_or((10 + modifier(scores[1])).max(1) as u32);
         let proficiency = 2 + (level as i32 - 1) / 4;
-        Character { request: CharacterRequest { level, ..request }, scores, rolled: rolled.to_vec(), hit_points, armor_class, proficiency }
+        Character { request: CharacterRequest { level, ..request }, scores, rolled: rolled.to_vec(), hit_points, armor_class, proficiency, hit_point_multiplier: 1, state: Default::default() }
+    }
+
+    /// How many attacks they make with the Attack action, by their class and level (Extra Attack)
+    pub fn attacks_per_turn(&self) -> usize {
+        let class = self.request.class.to_lowercase();
+        let level = self.request.level;
+        if class.contains("fighter") {
+            return match level { 20.. => 4, 11.. => 3, 5.. => 2, _ => 1 };
+        }
+        if ["barbarian", "paladin", "ranger", "monk"].iter().any(|name| class.contains(name)) && level >= 5 {
+            return 2;
+        }
+        1
+    }
+
+    /// The character under a house rule of `multiplier` times the rules' hit points: their most
+    /// hit points scaled from the multiplier they had to this one, and the damage they have taken
+    /// kept as it is (damage is as the rules have it). Whether anything changed.
+    pub fn with_hit_point_multiplier(&mut self, multiplier: i32) -> bool {
+        let multiplier = multiplier.clamp(1, 20);
+        let had = self.hit_point_multiplier.max(1);
+        if multiplier == had {
+            return false;
+        }
+        let scale = |points: i32| ((points as i64 * multiplier as i64 + had as i64 / 2) / had as i64).max(1) as i32;
+        let taken = self.state.hit_points.map(|now| (self.hit_points - now.max(0)).max(0));
+        self.hit_points = scale(self.hit_points);
+        self.state.hit_points = taken.map(|taken| (self.hit_points - taken).max(0));
+        self.hit_point_multiplier = multiplier;
+        for field in ["HPMax", "HPCurrent"] {
+            if !self.state.sheet_out_of_date.iter().any(|kept| kept == field) {
+                self.state.sheet_out_of_date.push(field.to_string());
+            }
+        }
+        true
     }
 
     /// The bonus to a saving throw, by ability (its index in ABILITIES)
@@ -326,10 +459,12 @@ impl Character {
     pub fn attack(&self, weapon: &Weapon) -> (String, String) {
         let ability = ability(&weapon.ability).unwrap_or(0);
         let bonus = modifier(self.scores[ability]);
-        let damage = weapon.damage.trim();
-        let (dice, kind) = damage.split_once(' ').unwrap_or((damage, ""));
+        let damage = weapon.damage.trim().replace(" + ", "+").replace(" - ", "-");
+        let (dice, kind) = damage.split_once(' ').unwrap_or((&damage, ""));
+        // Just the dice: a modifier the model put in already is the ability's, worked out here
+        let dice = Dice::parse(dice).map(|dice| format!("{}d{}", dice.count, dice.sides)).unwrap_or_else(|| dice.to_string());
         let damage = match bonus {
-            0 => damage.to_string(),
+            0 => format!("{dice} {kind}").trim().to_string(),
             _ => format!("{dice}{} {kind}", signed(bonus)).trim().to_string(),
         };
         (signed(bonus + self.proficiency), damage)
@@ -398,6 +533,7 @@ impl Character {
                 text.push_str(&format!("; {name}: {}", items.join(", ")));
             }
         }
+        text.push_str(&format!("; {}", self.play_summary()));
         text
     }
 }
@@ -405,6 +541,34 @@ impl Character {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_damage_modifier_is_added_once() {
+        let character = Character::roll(CharacterRequest { class: "Rogue".into(), scores: Some([8, 14, 13, 12, 13, 11]), ..Default::default() });
+        for damage in ["1d6 slashing", "1d6+2 slashing", "1d6 + 2 slashing"] {
+            let weapon = Weapon { name: "Shortsword".into(), ability: "DEX".into(), damage: damage.into() };
+            assert_eq!(character.attack(&weapon).1, "1d6+2 slashing", "{damage}");
+        }
+        // With an ability modifier of +0 (Charisma 11), none
+        let staff = Weapon { name: "Staff".into(), ability: "CHA".into(), damage: "1d6+1 bludgeoning".into() };
+        assert_eq!(character.attack(&staff).1, "1d6 bludgeoning");
+    }
+
+    #[test]
+    fn what_the_model_leaves_out_the_rules_fill_in() {
+        let request = CharacterRequest { name: "Zextres".into(), race: "Human".into(), class: "Paladin".into(), level: 1, ..Default::default() }.with_the_rules_filled_in();
+        assert!(request.features.iter().any(|feature| feature == "Divine Sense"));
+        assert_eq!(request.proficiencies, vec!["All armour, shields", "Simple and martial weapons"]);
+        assert_eq!(request.languages[0], "Common");
+        let gold = request.gold.expect("gold rolled");
+        assert!((50..=200).contains(&gold) && gold % 10 == 0, "{gold}");
+
+        // A half-elf is not taken for an elf, and what the model gave is kept
+        let request = CharacterRequest { race: "Half-elf".into(), class: "Bard".into(), features: vec!["Song".into()], gold: Some(7), ..Default::default() }.with_the_rules_filled_in();
+        assert_eq!(request.features, vec!["Song"]);
+        assert_eq!(request.gold, Some(7));
+        assert!(request.languages.contains(&"Elvish".to_string()) && request.languages.len() == 3);
+    }
 
     #[test]
     fn dice_are_read_as_they_are_written() {
@@ -499,5 +663,22 @@ mod tests {
         assert_eq!(character.skill_bonus(skill("Sleight of Hand")), (2, true));
         assert_eq!(character.skill_bonus(skill("Arcana")), (-1, false));
         assert_eq!(character.attack(&character.request.weapons[0]), ("+4".to_string(), "1d8+2 bludgeoning".to_string()));
+    }
+
+    #[test]
+    fn a_house_rule_multiplies_hit_points_and_keeps_the_damage_taken() {
+        let mut zextres = Character::roll(CharacterRequest { name: "Zextres".into(), class: "Fighter".into(), scores: Some([16, 10, 11, 10, 8, 13]), ..Default::default() });
+        assert_eq!(zextres.hit_points, 10);
+        zextres.state.hit_points = Some(7);
+        assert!(zextres.with_hit_point_multiplier(10));
+        assert_eq!((zextres.hit_points, zextres.state.hit_points), (100, Some(97)));
+        assert!(zextres.state.sheet_out_of_date.contains(&"HPMax".to_string()));
+        assert!(!zextres.with_hit_point_multiplier(10), "already so");
+        assert!(zextres.with_hit_point_multiplier(1));
+        assert_eq!((zextres.hit_points, zextres.state.hit_points), (10, Some(7)));
+        // Down at 0 of 10: 10 taken, so 90 of 100
+        zextres.state.hit_points = Some(0);
+        zextres.with_hit_point_multiplier(10);
+        assert_eq!(zextres.state.hit_points, Some(90));
     }
 }

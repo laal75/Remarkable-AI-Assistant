@@ -1,0 +1,176 @@
+{
+  "name": "update_character",
+  "description": "Something has happened to a character in CHARACTERS: they took damage or were healed, rested, gained experience, got or spent money, bought or sold something, or found or lost an item. Say what happened; the sums are done for you (hit points, change in coins, rules prices), dice are rolled for real, the character is kept up to date, and their character sheet is rewritten where it changed (now if it is on the screen, or else when it is next opened). Put in \"text\" what you would write on the page (what happens next in the story); it is written with what changed.",
+  "internal_command": "update_character",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "name": {
+        "type": "string",
+        "description": "The character's name, as in CHARACTERS"
+      },
+      "about": {
+        "type": "string",
+        "description": "The words of the writing this is about, as you read them"
+      },
+      "text": {
+        "type": "string",
+        "description": "What to write on the page: what happens, in two to four sentences, as for write_note. Empty if nothing more needs saying."
+      },
+      "near_y": {
+        "type": "integer",
+        "description": "How far down the 1024 px tall page the writing it is about is, in px"
+      },
+      "damage": {
+        "type": "integer",
+        "description": "Hit points of damage taken (temporary hit points go first)"
+      },
+      "healing": {
+        "type": "integer",
+        "description": "Hit points healed"
+      },
+      "temporary_hit_points": {
+        "type": "integer",
+        "description": "Temporary hit points gained"
+      },
+      "experience": {
+        "type": "integer",
+        "description": "Experience points gained"
+      },
+      "coins": {
+        "type": "object",
+        "description": "Coins gained (positive) or spent (negative), e.g. {\"gp\": 25} for a reward, {\"sp\": -5} to pay",
+        "properties": {
+          "cp": {
+            "type": "integer"
+          },
+          "sp": {
+            "type": "integer"
+          },
+          "ep": {
+            "type": "integer"
+          },
+          "gp": {
+            "type": "integer"
+          },
+          "pp": {
+            "type": "integer"
+          }
+        }
+      },
+      "bought": {
+        "type": "array",
+        "description": "Things bought: paid for and added to their gear, at the shop's price (as in SHOPS) when \"shop\" is given, else the rules price where there is one, else the price given",
+        "items": {
+          "type": "object",
+          "properties": {
+            "item": {
+              "type": "string"
+            },
+            "price": {
+              "type": "string",
+              "description": "e.g. \"15 gp\", \"5 sp\""
+            }
+          },
+          "required": [
+            "item"
+          ]
+        }
+      },
+      "sold": {
+        "type": "array",
+        "description": "Things sold: taken from their gear and paid for (half the rules price, unless a price is given)",
+        "items": {
+          "type": "object",
+          "properties": {
+            "item": {
+              "type": "string"
+            },
+            "price": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "item"
+          ]
+        }
+      },
+      "items_gained": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "Items found or given (not bought)"
+      },
+      "items_lost": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "Items lost, used up or given away"
+      },
+      "rest": {
+        "type": "string",
+        "enum": [
+          "short",
+          "long"
+        ],
+        "description": "A short rest (an hour) or a long rest (eight hours: hit points back to full)"
+      },
+      "hit_dice_spent": {
+        "type": "integer",
+        "description": "On a short rest: how many hit dice the player spends to heal"
+      },
+      "shop": {
+        "type": "string",
+        "description": "When buying or selling: the shop or trader (as in SHOPS), whose prices, standing and sales are used"
+      },
+      "invest_gp": {
+        "type": "integer",
+        "description": "Gold invested in the shop (\"shop\"): it has more money and stock for good, and likes the party more"
+      },
+      "repairs": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "Worn or damaged gear left with the shop (\"shop\") to be repaired: paid for, and back in a few days"
+      },
+      "damaged": {
+        "type": "array",
+        "description": "Gear damaged or worn (an acid splash, a shattered shield, a long journey): its condition now",
+        "items": {
+          "type": "object",
+          "properties": {
+            "item": {
+              "type": "string"
+            },
+            "condition": {
+              "type": "integer",
+              "description": "Percent: 0 broken, 50 badly damaged, 100 as new"
+            }
+          },
+          "required": [
+            "item",
+            "condition"
+          ]
+        }
+      },
+      "critical": {
+        "type": "boolean",
+        "description": "The damage was from a critical hit (to a character at 0 hit points: two failed death saves)"
+      },
+      "stabilised": {
+        "type": "boolean",
+        "description": "Someone stabilises the character at 0 hit points (a Medicine check of 10 or a healer's kit): unconscious, no longer dying"
+      },
+      "spell_slot": {
+        "type": "integer",
+        "description": "The level of a spell slot spent on a spell cast with no dice to roll (Shield, Bless, Detect Magic); spells cast with roll_dice (kind spell) spend theirs by themselves"
+      }
+    },
+    "required": [
+      "name"
+    ]
+  }
+}

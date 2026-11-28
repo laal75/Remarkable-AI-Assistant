@@ -1,0 +1,35 @@
+{
+  "name": "look_up",
+  "description": "Look up the rules (the System Reference Document 5.1) by name before you answer: a spell, a monster, a class feature, a condition, an item or magic item, or a rules section (grappling, cover, resting). You are then asked once more, with the rules text, to answer. Use it when a spell, feature, item or rule comes up that you are not sure of, or the player asks how something works.",
+  "internal_command": "look_up",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "kind": {
+        "type": "string",
+        "enum": [
+          "spell",
+          "monster",
+          "feature",
+          "condition",
+          "item",
+          "magic item",
+          "rule",
+          "trait",
+          ""
+        ],
+        "description": "What it is, if known"
+      },
+      "names": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "Up to 4 names: Hold Person, Owlbear, Bag of Holding, Grappling"
+      }
+    },
+    "required": [
+      "names"
+    ]
+  }
+}

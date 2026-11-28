@@ -1,0 +1,18 @@
+{
+  "name": "draw_character_sheet",
+  "description": "Draw a Dungeons & Dragons 5th edition character sheet on this notebook page, under the writing on it: ruled boxes for the name, class, race, ability scores, saving throws, skills, armour class, hit points, attacks, gear and features. Use when the writer asks to use this page as a character sheet, or asks for a character sheet, and the page is empty apart from the request. Give \"name\" to write a character you made before (one in the CHARACTERS list) into it; leave it out for an empty sheet the player fills in themselves.",
+  "internal_command": "draw_character_sheet",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "name": {
+        "type": "string",
+        "description": "A character in the CHARACTERS list to write into the sheet; leave out for an empty sheet"
+      },
+      "near_y": {
+        "type": "integer",
+        "description": "How far down the 1024 px tall page the request is, in px"
+      }
+    }
+  }
+}

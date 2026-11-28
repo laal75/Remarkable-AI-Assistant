@@ -1,0 +1,69 @@
+{
+  "name": "bank",
+  "description": "Banks and property. Each town's bank keeps the party's money there: deposit, withdraw, and carry money to another town's bank with a letter of credit (2% fee). Borrow (more for the well regarded in that town, nothing for the wanted or disliked; interest added; due by a day: unpaid, it becomes a bounty and their name suffers) and repay. Buy a house, shop or ship (from their coins, or their account there), or sell it. MONEY AND PROPERTY shows what they have.",
+  "internal_command": "bank",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "action": {
+        "type": "string",
+        "enum": [
+          "deposit",
+          "withdraw",
+          "transfer",
+          "borrow",
+          "repay",
+          "buy_property",
+          "sell_property"
+        ]
+      },
+      "gold": {
+        "type": "number",
+        "description": "How much, in gold pieces (a property's price)"
+      },
+      "region": {
+        "type": "string",
+        "description": "Whose bank, or where the property is (the town the party is in, if left out)"
+      },
+      "to_region": {
+        "type": "string",
+        "description": "For a transfer: the town to carry it to"
+      },
+      "days": {
+        "type": "integer",
+        "description": "For a loan: days until it is due (30 if left out)"
+      },
+      "interest_percent": {
+        "type": "integer",
+        "description": "For a loan: interest (10 if left out)"
+      },
+      "property": {
+        "type": "string",
+        "description": "The property's name"
+      },
+      "kind": {
+        "type": "string",
+        "description": "house, shop, ship, farm, tower"
+      },
+      "from_bank": {
+        "type": "boolean",
+        "description": "Pay for a property from their account there"
+      },
+      "name": {
+        "type": "string",
+        "description": "The player's character, as in CHARACTERS (the last made, if left out)"
+      },
+      "text": {
+        "type": "string",
+        "description": "What to write on the page: what happens, a sentence or two, as for write_note. May be empty."
+      },
+      "near_y": {
+        "type": "integer",
+        "description": "How far down the 1024 px tall page the writing it is about is, in px"
+      }
+    },
+    "required": [
+      "action"
+    ]
+  }
+}

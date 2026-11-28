@@ -1,0 +1,14 @@
+{
+  "name": "pass_time",
+  "description": "Time passes in the game world: the party travels, waits, works, or sleeps without it being a rest (rests go through update_character, which moves the time on by itself). The game's clock moves on, and shops whose restocking day comes get their new stock. Use whenever the story skips forward hours or days.",
+  "internal_command": "pass_time",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "hours": {"type": "integer", "description": "Hours that pass"},
+      "days": {"type": "integer", "description": "Whole days that pass"},
+      "text": {"type": "string", "description": "What to write on the page: what happens over that time, a sentence or two. May be empty."},
+      "near_y": {"type": "integer", "description": "How far down the 1024 px tall page the writing it is about is, in px"}
+    }
+  }
+}

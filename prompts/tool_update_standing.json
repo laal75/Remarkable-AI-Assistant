@@ -1,0 +1,245 @@
+{
+  "name": "update_standing",
+  "description": "Change how the world regards the party, and keep track of the people they meet, where they are, and the calendar's festivals. STANDING shows it all. Standing with social groups (commoners, merchants, nobility, scholars, underworld), regions and factions runs from -5 to +5; fame and infamy from 0 to 100. Together with each person's own feelings they make that person's attitude (0-100), and they change prices in shops. Use after deeds that would be talked about (helping or harming a town, a guild, the poor, the nobility), when the party joins a faction or is promoted, when something about them becomes known (a curse, a disguise seen through), when they meet someone who matters, and when they arrive in a new town.",
+  "internal_command": "update_standing",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "reason": {
+        "type": "string",
+        "description": "Why, in a few words"
+      },
+      "text": {
+        "type": "string",
+        "description": "What to write on the page: what happens, a sentence or two, as for write_note. May be empty."
+      },
+      "near_y": {
+        "type": "integer",
+        "description": "How far down the 1024 px tall page the writing it is about is, in px"
+      },
+      "here": {
+        "type": "string",
+        "description": "The town or region the party is in now, when they arrive somewhere"
+      },
+      "groups": {
+        "type": "object",
+        "description": "Changes to standing with social groups, e.g. {\"commoners\": 1, \"nobility\": -1}",
+        "properties": {
+          "commoners": {
+            "type": "integer"
+          },
+          "merchants": {
+            "type": "integer"
+          },
+          "nobility": {
+            "type": "integer"
+          },
+          "scholars": {
+            "type": "integer"
+          },
+          "underworld": {
+            "type": "integer"
+          }
+        }
+      },
+      "regions": {
+        "type": "array",
+        "description": "Changes to standing in towns or regions",
+        "items": {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "standing": {
+              "type": "integer",
+              "description": "Change, e.g. +1"
+            },
+            "price_level": {
+              "type": "integer",
+              "description": "Prices there in percent: 100 usual, 120-150 remote or scarce, 80-90 where things are made"
+            }
+          },
+          "required": [
+            "name"
+          ]
+        }
+      },
+      "factions": {
+        "type": "array",
+        "description": "Guilds, temples, houses, gangs",
+        "items": {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "standing": {
+              "type": "integer",
+              "description": "Change; its allies and rivals feel half"
+            },
+            "join": {
+              "type": "boolean"
+            },
+            "leave": {
+              "type": "boolean"
+            },
+            "rank": {
+              "type": "integer",
+              "description": "Change in rank for members (0-10), e.g. +1 for a promotion"
+            },
+            "rank_title": {
+              "type": "string"
+            },
+            "allies": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "rivals": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "required": [
+            "name"
+          ]
+        }
+      },
+      "fame": {
+        "type": "integer",
+        "description": "Change to fame (0-100): great and public good deeds"
+      },
+      "infamy": {
+        "type": "integer",
+        "description": "Change to infamy (0-100): notorious deeds"
+      },
+      "conditions_add": {
+        "type": "array",
+        "description": "Something about the party that has become known and changes how people take them",
+        "items": {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string",
+              "description": "e.g. \"known vampire\", \"wears the king's colours\""
+            },
+            "attitude": {
+              "type": "integer",
+              "description": "Change to everyone's attitude, -50 to +50"
+            },
+            "only": {
+              "type": "string",
+              "description": "\"underworld\" or \"others\" if it only moves those"
+            }
+          },
+          "required": [
+            "name",
+            "attitude"
+          ]
+        }
+      },
+      "conditions_remove": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "people": {
+        "type": "array",
+        "description": "People met or changed: give a new person their group, likes and hates",
+        "items": {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "role": {
+              "type": "string"
+            },
+            "group": {
+              "type": "string",
+              "description": "commoners, merchants, nobility, scholars or underworld"
+            },
+            "region": {
+              "type": "string"
+            },
+            "faction": {
+              "type": "string"
+            },
+            "attitude": {
+              "type": "integer",
+              "description": "Change to their own feelings for the party, -50 to +50"
+            },
+            "likes": {
+              "type": "string",
+              "description": "The way of talking they like: admire, boast, threaten, joke, deceive or bribe"
+            },
+            "hates": {
+              "type": "string",
+              "description": "The way they hate"
+            },
+            "schedule": {
+              "type": "string",
+              "description": "Where they are through the day, e.g. \"smithy 8-18, the Rusty Tankard in the evening\""
+            }
+          },
+          "required": [
+            "name"
+          ]
+        }
+      },
+      "festivals": {
+        "type": "array",
+        "description": "Festivals and holidays of this world, added to the calendar",
+        "items": {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "month": {
+              "type": "integer"
+            },
+            "day": {
+              "type": "integer"
+            },
+            "days": {
+              "type": "integer"
+            },
+            "sale_percent": {
+              "type": "integer"
+            },
+            "sale_kinds": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "closed": {
+              "type": "boolean"
+            },
+            "about": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "name",
+            "month",
+            "day"
+          ]
+        }
+      },
+      "month_names": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "The twelve months' names, if this world has its own"
+      }
+    }
+  }
+}

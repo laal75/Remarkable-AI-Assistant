@@ -2,12 +2,14 @@
 # gwctl: control the ghostwriter notebook assistant, for the button in the notebook
 # (ghostwriter-button.qmd) or by hand over SSH.
 #
-#   gwctl status              {"on":true,"pause":4,"mode":"both"}
+#   gwctl status              {"on":true,"pause":4,"mode":"both"} (from the panel, as it opens)
+#   gwctl show                the same, from a script or by hand: the panel is not taken as open
 #   gwctl toggle              switch on or off (kept across reboots); prints the status
 #   gwctl summon              ask for a reply now, as two taps of the eraser do
 #   gwctl pause <seconds|off> how long a pause in writing before it looks (1-30), or off:
 #                             then only two taps of the eraser (or the corner) ask
-#   gwctl mode <mode>         both | answers | corrections | dnd (game master)
+#   gwctl mode <mode>         both | answers | corrections | dnd (game master), for the open
+#                             notebook only: others keep theirs, and answer and correct if never given one
 #   gwctl memory <scope>      off | notebook | page: what it remembers of what it wrote
 #   gwctl size <size>         small | medium | large, or a percentage (50-200): how big it writes
 #   gwctl refresh <on|off>    refresh the whole screen after each reply
@@ -16,7 +18,9 @@
 #   gwctl roll <die>          d4 | d6 | d8 | d10 | d12 | d20 | d100: roll it, written under the writing
 #   gwctl sheet               keep the page on the screen as the notebook's character sheet
 #   gwctl maps on|off         in a game, draw maps and portraits by itself after replies (on), or only when asked
+#   gwctl font courier|handwriting  write in a thick typewriter font, or in handwriting
 #   gwctl companion on|off    maps and portraits in full colour in the companion PDF (on), or drawn in the notebook
+#   gwctl open <id> <page>     (from the button's patch) the document and page open now
 #   gwctl ask map|portrait    ask for a map of the scene, or a portrait, drawn on the next empty page
 #
 # Settings live in ~/.ghostwriter.toml; changes restart the service if it is on.
@@ -51,11 +55,16 @@ restart_if_on() {
     fi
 }
 
+# The open notebook's own mode: each notebook keeps the one it was given, and one never given a
+# mode answers and corrects. ghostwriter keeps them, in its memory directory.
+notebook_mode() {
+    HOME=/home/root "$DIR/ghostwriter" --notebook-mode "$1" 2>/dev/null
+}
+
 mode() {
-    case "$(get prompt)" in
-        *notebook_answers*) echo answers ;;
-        *notebook_corrections*) echo corrections ;;
-        *notebook_dm*) echo dnd ;;
+    shown=$(notebook_mode show)
+    case "$shown" in
+        both|answers|corrections|dnd) echo "$shown" ;;
         *) echo both ;;
     esac
 }
@@ -70,14 +79,43 @@ status() {
     full=$(get when_full)
     maps=$(get draw_maps)
     companion=$(get companion)
-    echo "{\"on\":$on,\"pause\":${pause:-4},\"mode\":\"$(mode)\",\"memory\":\"${memory:-notebook}\",\"size\":\"${size:-medium}\",\"refresh\":${refresh:-true},\"refresh_style\":\"${refresh_style:-area}\",\"full\":\"${full:-shrink}\",\"maps\":${maps:-true},\"companion\":${companion:-true}}"
+    font=$(get font)
+    echo "{\"on\":$on,\"pause\":${pause:-4},\"mode\":\"$(mode)\",\"memory\":\"${memory:-notebook}\",\"size\":\"${size:-medium}\",\"refresh\":${refresh:-true},\"refresh_style\":\"${refresh_style:-area}\",\"full\":\"${full:-shrink}\",\"maps\":${maps:-true},\"companion\":${companion:-true},\"font\":\"${font:-courier}\"}"
+}
+
+# Whether the AI panel is open, for ghostwriter to leave its place out when it compares the
+# screen: the panel asks for the status as it opens, and closes after asking for a reply, a
+# roll, the sheet or a picture
+panel_is() {
+    echo "$1" > /tmp/ghostwriter-panel
 }
 
 case "$1" in
     status)
+        panel_is open
+        status
+        ;;
+    show)
+        # The status, without the panel being taken as open (for scripts, by hand)
+        status
+        ;;
+    open)
+        # From the AI button's patch, as they change: the document open and its page (from 0),
+        # or none in the library. The notebook app records what it opened only some time later.
+        case "$2" in
+            none|*[!0-9a-f-]*|'') echo none > /tmp/ghostwriter-open ;;
+            *) echo "$2 ${3:-0}" > /tmp/ghostwriter-open ;;
+        esac
+        ;;
+    panel)
+        case "$2" in
+            open|closed) panel_is "$2" ;;
+            *) echo "panel: open or closed" >&2; exit 1 ;;
+        esac
         status
         ;;
     summon)
+        panel_is closed
         if is_on; then
             touch /tmp/ghostwriter-summon
         fi
@@ -109,13 +147,16 @@ case "$1" in
         status
         ;;
     mode)
+        # For the notebook open now; it is looked up each time ghostwriter is asked, so no restart
         case "$2" in
-            both) put prompt "\"$DIR/notebook_assistant.json\"" ;;
-            answers|corrections) put prompt "\"$DIR/notebook_$2.json\"" ;;
-            dnd) put prompt "\"$DIR/notebook_dm.json\"" ;;
+            both|answers|corrections|dnd) notebook_mode "$2" >/dev/null || { echo "mode: no notebook is open" >&2; exit 1; } ;;
             *) echo "mode: both, answers, corrections or dnd" >&2; exit 1 ;;
         esac
-        restart_if_on
+        # The notebook prompts are found beside this one: any of them will do
+        case "$(get prompt)" in
+            *notebook_assistant*|*notebook_answers*|*notebook_corrections*|*notebook_dm*) ;;
+            *) put prompt "\"$DIR/notebook_assistant.json\""; restart_if_on ;;
+        esac
         status
         ;;
     memory)
@@ -146,6 +187,7 @@ case "$1" in
         status
         ;;
     roll)
+        panel_is closed
         case "$2" in
             d4|d6|d8|d10|d12|d20|d100) ;;
             *) echo "roll: d4, d6, d8, d10, d12, d20 or d100" >&2; exit 1 ;;
@@ -156,6 +198,7 @@ case "$1" in
         status
         ;;
     sheet)
+        panel_is closed
         if is_on; then
             touch /tmp/ghostwriter-sheet
         fi
@@ -170,6 +213,14 @@ case "$1" in
         restart_if_on
         status
         ;;
+    font)
+        case "$2" in
+            courier|handwriting) put font "\"$2\"" ;;
+            *) echo "font: courier or handwriting" >&2; exit 1 ;;
+        esac
+        restart_if_on
+        status
+        ;;
     companion)
         case "$2" in
             on) put companion true ;;
@@ -180,6 +231,7 @@ case "$1" in
         status
         ;;
     ask)
+        panel_is closed
         case "$2" in
             map|portrait) ;;
             *) echo "ask: map or portrait" >&2; exit 1 ;;
@@ -199,7 +251,7 @@ case "$1" in
         status
         ;;
     *)
-        echo "usage: gwctl status | summon | toggle | pause <seconds> | mode <both|answers|corrections|dnd> | memory <off|notebook|page> | size <small|medium|large> | refresh <area|page|off> | full <shrink|scroll|page> | roll <d4..d20> | sheet | maps <on|off> | companion <on|off> | ask <map|portrait>" >&2
+        echo "usage: gwctl status | summon | toggle | pause <seconds> | mode <both|answers|corrections|dnd> | memory <off|notebook|page> | size <small|medium|large> | refresh <area|page|off> | full <shrink|scroll|page> | roll <d4..d20> | sheet | maps <on|off> | companion <on|off> | font <courier|handwriting> | ask <map|portrait>" >&2
         exit 1
         ;;
 esac

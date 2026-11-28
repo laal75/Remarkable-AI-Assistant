@@ -1,0 +1,45 @@
+{
+  "name": "persuade",
+  "description": "A player's character tries to talk someone round, the way the player chose: admire (flattery, Persuasion), boast (Performance), threaten (Intimidation), joke (Performance), deceive (Deception), or bribe (gold). The skill is rolled for real against the person's attitude (STANDING); a group's own way of talking (nobles: admiration; the underworld: threats or lies; commoners: jokes and boasts; merchants: admiration and jokes; scholars: admiration and boasts) is rolled with advantage. What the person likes works twice as well; what they hate turns them against the speaker even when it is done well. A bribe buys goodwill by the gold (dear with nobles, cheap with commoners), and insults those who hate bribes or the party. Their attitude changes, and a seller's liking with it. Ask the player which way, unless they said.",
+  "internal_command": "persuade",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "person": {
+        "type": "string",
+        "description": "Who is being talked to, as in STANDING (or a new person)"
+      },
+      "approach": {
+        "type": "string",
+        "enum": [
+          "admire",
+          "boast",
+          "threaten",
+          "joke",
+          "deceive",
+          "bribe"
+        ]
+      },
+      "bribe_gp": {
+        "type": "integer",
+        "description": "For a bribe: how much gold"
+      },
+      "name": {
+        "type": "string",
+        "description": "The player's character, as in CHARACTERS (the last made, if left out)"
+      },
+      "text": {
+        "type": "string",
+        "description": "What the character says or does to try it - NOT how it goes: the roll decides, and you are told it after, to say how the person takes it"
+      },
+      "near_y": {
+        "type": "integer",
+        "description": "How far down the 1024 px tall page the writing it is about is, in px"
+      }
+    },
+    "required": [
+      "person",
+      "approach"
+    ]
+  }
+}

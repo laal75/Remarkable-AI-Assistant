@@ -8,13 +8,13 @@
 use serde::{Deserialize, Serialize};
 
 use crate::note_layout::{escape_xml, text_width, wrap};
-use crate::util::HANDWRITING_FONT;
+use crate::util::writing_font;
 
 /// The part of a fresh page a map is drawn in: right of the toolbar, below its icons
 const LEFT: f32 = 76.0;
-const RIGHT: f32 = 726.0;
+const RIGHT: f32 = crate::device::VIRTUAL_WIDTH as f32 - 42.0;
 const TOP: f32 = 64.0;
-const BOTTOM: f32 = 1000.0;
+const BOTTOM: f32 = crate::device::VIRTUAL_HEIGHT as f32 - 24.0;
 
 const TITLE_SIZE: u32 = 32;
 /// The most lines of key under the map (in two columns, if need be), and the room left for it
@@ -242,7 +242,7 @@ impl MapRequest {
 
     /// The map as an SVG for a whole fresh page
     pub fn svg(&self) -> String {
-        format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="768" height="1024">{}</svg>"#, self.drawing())
+        format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="{}" height="{}">{}</svg>"#, crate::device::VIRTUAL_WIDTH, crate::device::VIRTUAL_HEIGHT, self.drawing())
     }
 
     /// Only the parts of the map inside `areas` (left, top, right, bottom), as an SVG for the page
@@ -252,7 +252,9 @@ impl MapRequest {
             clip.push_str(&format!(r#"<rect x="{left}" y="{top}" width="{}" height="{}"/>"#, right - left, bottom - top));
         }
         format!(
-            r#"<svg xmlns="http://www.w3.org/2000/svg" width="768" height="1024"><clipPath id="changed">{clip}</clipPath><g clip-path="url(#changed)">{}</g></svg>"#,
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="{}" height="{}"><clipPath id="changed">{clip}</clipPath><g clip-path="url(#changed)">{}</g></svg>"#,
+            crate::device::VIRTUAL_WIDTH,
+            crate::device::VIRTUAL_HEIGHT,
             self.drawing()
         )
     }
@@ -441,8 +443,10 @@ impl MapRequest {
 }
 
 fn text_at(x: f32, y: f32, size: u32, colour: &str, text: &str, anchor: &str) -> String {
+    let font = writing_font();
+    let weight = crate::util::writing_font_weight();
     format!(
-        r#"<text x="{x}" y="{y}" font-family="{HANDWRITING_FONT}" font-size="{size}" fill="{colour}" text-anchor="{anchor}">{}</text>"#,
+        r#"<text x="{x}" y="{y}" font-family="{font}" font-weight="{weight}" font-size="{size}" fill="{colour}" text-anchor="{anchor}">{}</text>"#,
         escape_xml(text)
     )
 }
@@ -710,7 +714,7 @@ mod tests {
         assert!(svg.contains(BLUE) && svg.contains(RED));
         resvg::usvg::Tree::from_str(&svg, &resvg::usvg::Options::default()).expect("the SVG reads");
         if let Ok(path) = std::env::var("MAP_PNG") {
-            let bitmap = crate::util::svg_to_bitmap(&svg, 768, 1024).unwrap();
+            let bitmap = crate::util::svg_to_bitmap(&svg, crate::device::VIRTUAL_WIDTH, crate::device::VIRTUAL_HEIGHT).unwrap();
             crate::util::write_bitmap_to_file(&bitmap, &path).unwrap();
             std::fs::write(format!("{path}.svg"), &svg).unwrap();
         }
@@ -720,7 +724,7 @@ mod tests {
     fn map_stays_on_the_page() {
         let svg = crypt().svg();
         for number in svg.split(['"', ' ']).filter_map(|part| part.parse::<f32>().ok()) {
-            assert!(number <= 1024.0, "{number} is off the page");
+            assert!(number <= crate::device::VIRTUAL_HEIGHT as f32, "{number} is off the page");
         }
     }
 

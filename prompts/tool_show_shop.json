@@ -1,0 +1,108 @@
+{
+  "name": "show_shop",
+  "description": "Write what a shop, stall, market, trader or service (inn, temple, trainer, stable, ferry) has for sale as a table, with the prices the party would pay: the base price (the rules' price where it has one, else the price you give), for the shop's quality and its town's prices, more or less as the seller stands with the party (their own standing, and the world's: STANDING), less any sale or festival. It may be closed at this hour, or refuse to trade. Things it has only a few of run out, and come back when it restocks. The shop is remembered (SHOPS). For a shop in SHOPS, leave out \"items\" to show its stock as it is, or give them to restock it.",
+  "internal_command": "show_shop",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "shop": {
+        "type": "string",
+        "description": "The shop's name, e.g. \"Brenna's Smithy\""
+      },
+      "about": {
+        "type": "string",
+        "description": "The words of the request, as you read them"
+      },
+      "near_y": {
+        "type": "integer",
+        "description": "How far down the 1024 px tall page the request is, in px"
+      },
+      "items": {
+        "type": "array",
+        "description": "What it sells, 6 to 14 things that suit the shop and the place",
+        "items": {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "price": {
+              "type": "string",
+              "description": "e.g. \"15 gp\"; used only for things the rules give no price"
+            },
+            "note": {
+              "type": "string",
+              "description": "A few words: e.g. \"only 2 left\", \"dwarven make\""
+            },
+            "sale_percent": {
+              "type": "integer",
+              "description": "If it is on sale: how much off, e.g. 25"
+            },
+            "count": {
+              "type": "integer",
+              "description": "How many are in stock, for things a shop has only a few of (rare, costly, or a small stall); leave out for plenty"
+            },
+            "service": {
+              "type": "boolean",
+              "description": "A service, not a thing: training, healing, a spell cast, passage, a room, a repair"
+            }
+          },
+          "required": [
+            "name"
+          ]
+        }
+      },
+      "seller": {
+        "type": "string",
+        "description": "Who sells: a name and a few words, e.g. \"Brenna, a dwarf smith\""
+      },
+      "reputation": {
+        "type": "integer",
+        "description": "Only for a shop met for the first time: what the seller has heard of the party, -5 (villains) to +5 (heroes); 0 for strangers"
+      },
+      "liking": {
+        "type": "integer",
+        "description": "Only for a shop met for the first time: how the seller takes to them at first, -5 to +5; usually 0"
+      },
+      "restock_days": {
+        "type": "integer",
+        "description": "How many days between deliveries of new stock: e.g. 1 for a market stall, 7 for a smithy, 30 for rare goods (a week if left out)"
+      },
+      "purse_gp": {
+        "type": "integer",
+        "description": "How much gold the seller has to buy things from the party with, topped up on restocking (e.g. 50 for a village shop, 500 for a city merchant); leave out for as much as need be"
+      },
+      "kind": {
+        "type": "string",
+        "description": "What kind of shop: general, smith, armourer, weaponsmith, alchemist, magic, temple, tailor, jeweller, inn, bookseller, stable, trainer, fence. It buys only its own kind of goods (a fence buys anything, stolen too)."
+      },
+      "quality": {
+        "type": "integer",
+        "description": "1 (shabby: cheap, poor stock) to 5 (the finest: dear, rare things); 3 if left out"
+      },
+      "region": {
+        "type": "string",
+        "description": "The town it is in (where the party is, if left out)"
+      },
+      "group": {
+        "type": "string",
+        "description": "The seller's social group: merchants (usual), nobility, scholars, commoners, underworld"
+      },
+      "faction": {
+        "type": "string",
+        "description": "The guild or temple it belongs to: its members get a discount"
+      },
+      "opens": {
+        "type": "integer",
+        "description": "Opening hour, 0-23"
+      },
+      "closes": {
+        "type": "integer",
+        "description": "Closing hour, 1-24"
+      }
+    },
+    "required": [
+      "shop"
+    ]
+  }
+}

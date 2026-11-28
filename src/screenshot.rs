@@ -17,6 +17,8 @@ pub enum ScreenshotMode {
         data: Vec<u8>,
         /// The same screenshot decoded, for reading individual pixels
         pixels: Option<RgbImage>,
+        /// The screen at its own resolution, for a sharp look at part of it
+        full: Option<DynamicImage>,
         device_model: DeviceModel,
     },
     Simulated {
@@ -74,11 +76,12 @@ impl ScreenProbe {
 impl Screenshot {
     pub fn new() -> Result<Screenshot> {
         let device_model = DeviceModel::detect();
-        info!("Screen detected device: {}", device_model.name());
+        log::debug!("Screen detected device: {}", device_model.name());
         Ok(Screenshot {
             mode: ScreenshotMode::Real {
                 data: vec![],
                 pixels: None,
+                full: None,
                 device_model,
             },
         })
@@ -153,12 +156,38 @@ impl Screenshot {
         let (png, scaled) = Self::scale_and_encode(&image)?;
         debug!("Scaled and encoded it after {:?}", started.elapsed());
 
-        if let ScreenshotMode::Real { data, pixels, .. } = &mut self.mode {
+        if let ScreenshotMode::Real { data, pixels, full, .. } = &mut self.mode {
             *data = png;
             *pixels = Some(scaled);
+            *full = Some(image);
         }
 
         Ok(())
+    }
+
+    /// Part of the screen (left, top, right, bottom, in the virtual page's pixels) at the
+    /// screen's own resolution, as a PNG no bigger than `longest` pixels on its longer side:
+    /// for reading small writing. None if there is no full-resolution screenshot.
+    pub fn sharp_crop_png(&self, (left, top, right, bottom): (f32, f32, f32, f32), longest: u32) -> Option<Vec<u8>> {
+        let ScreenshotMode::Real { full: Some(full), .. } = &self.mode else {
+            return None;
+        };
+        let scale = full.width() as f32 / VIRTUAL_WIDTH as f32;
+        let x0 = (left.max(0.0) * scale) as u32;
+        let y0 = (top.max(0.0) * scale) as u32;
+        let x1 = ((right * scale) as u32).min(full.width());
+        let y1 = ((bottom * scale) as u32).min(full.height());
+        if x1 <= x0 + 8 || y1 <= y0 + 8 {
+            return None;
+        }
+        let mut crop = full.crop_imm(x0, y0, x1 - x0, y1 - y0);
+        if crop.width().max(crop.height()) > longest {
+            crop = crop.resize(longest, longest, image::imageops::FilterType::Triangle);
+        }
+        let grey = crop.to_luma8();
+        let mut png = Vec::new();
+        image::codecs::png::PngEncoder::new(&mut png).write_image(grey.as_raw(), grey.width(), grey.height(), image::ExtendedColorType::L8).ok()?;
+        Some(png)
     }
 
     /// Capture the screen at the device's own resolution, upright.
@@ -229,14 +258,17 @@ impl Screenshot {
     fn find_framebuffer_address(&self, pid: &str) -> Result<u64> {
         match self.device_model() {
             DeviceModel::RemarkablePaperPro | DeviceModel::RemarkablePaperPure | DeviceModel::RemarkablePaperProMove => {
-                // arm64 devices: the approach from goMarkableStream's pointer_arm64.go
+                // Firmware 3.29+: the screen buffer no longer directly follows the DRI mappings, so
+                // xochitl's memory is scanned for it. Walking on from the DRI mappings (the approach
+                // from goMarkableStream's pointer_arm64.go) can land on another buffer of screen
+                // size, such as the colour panel's dithered copy, which reads as purple noise: it
+                // is only the way of last resort.
                 let start_address = self.get_memory_range(pid)?;
-                match self.calculate_frame_pointer(pid, start_address) {
-                    Ok(frame_pointer) => Ok(frame_pointer),
+                match self.scan_for_screen_buffer(pid, start_address) {
+                    Ok(address) => Ok(address),
                     Err(e) => {
-                        // Firmware 3.29+: the screen buffer no longer directly follows the DRI mappings
-                        debug!("Walking from the DRI mappings failed ({}), scanning for the screen buffer", e);
-                        self.scan_for_screen_buffer(pid, start_address)
+                        debug!("Scanning for the screen buffer failed ({}), walking from the DRI mappings", e);
+                        self.calculate_frame_pointer(pid, start_address)
                     }
                 }
             }

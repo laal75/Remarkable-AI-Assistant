@@ -1,0 +1,580 @@
+{
+  "source": "Monster statistics from the System Reference Document 5.1 (Wizards of the Coast), licensed under CC-BY-4.0. The names of the monsters the game master is always shown in full; their statistics come from srd_monsters.json.",
+  "monsters": [
+    {
+      "name": "Goblin",
+      "ac": 15,
+      "hp": 7,
+      "dex": 2,
+      "passive_perception": 9,
+      "stealth": 6,
+      "xp": 50,
+      "attacks": [
+        {
+          "name": "Scimitar",
+          "bonus": 4,
+          "damage": "1d6+2 slashing"
+        },
+        {
+          "name": "Shortbow",
+          "bonus": 4,
+          "damage": "1d6+2 piercing"
+        }
+      ]
+    },
+    {
+      "name": "Hobgoblin",
+      "ac": 18,
+      "hp": 11,
+      "dex": 1,
+      "passive_perception": 10,
+      "stealth": 1,
+      "xp": 100,
+      "attacks": [
+        {
+          "name": "Longsword",
+          "bonus": 3,
+          "damage": "1d8+1 slashing"
+        },
+        {
+          "name": "Longbow",
+          "bonus": 3,
+          "damage": "1d8+1 piercing"
+        }
+      ]
+    },
+    {
+      "name": "Bugbear",
+      "ac": 16,
+      "hp": 27,
+      "dex": 2,
+      "passive_perception": 10,
+      "stealth": 6,
+      "xp": 200,
+      "attacks": [
+        {
+          "name": "Morningstar",
+          "bonus": 4,
+          "damage": "2d8+2 piercing"
+        },
+        {
+          "name": "Javelin",
+          "bonus": 4,
+          "damage": "2d6+2 piercing"
+        }
+      ]
+    },
+    {
+      "name": "Kobold",
+      "ac": 12,
+      "hp": 5,
+      "dex": 2,
+      "passive_perception": 8,
+      "stealth": 2,
+      "xp": 25,
+      "attacks": [
+        {
+          "name": "Dagger",
+          "bonus": 4,
+          "damage": "1d4+2 piercing"
+        },
+        {
+          "name": "Sling",
+          "bonus": 4,
+          "damage": "1d4+2 bludgeoning"
+        }
+      ]
+    },
+    {
+      "name": "Orc",
+      "ac": 13,
+      "hp": 15,
+      "dex": 1,
+      "passive_perception": 10,
+      "stealth": 1,
+      "xp": 100,
+      "attacks": [
+        {
+          "name": "Greataxe",
+          "bonus": 5,
+          "damage": "1d12+3 slashing"
+        },
+        {
+          "name": "Javelin",
+          "bonus": 5,
+          "damage": "1d6+3 piercing"
+        }
+      ]
+    },
+    {
+      "name": "Gnoll",
+      "ac": 15,
+      "hp": 22,
+      "dex": 1,
+      "passive_perception": 10,
+      "stealth": 1,
+      "xp": 100,
+      "attacks": [
+        {
+          "name": "Spear",
+          "bonus": 4,
+          "damage": "1d6+2 piercing"
+        },
+        {
+          "name": "Bite",
+          "bonus": 4,
+          "damage": "1d4+2 piercing"
+        },
+        {
+          "name": "Longbow",
+          "bonus": 3,
+          "damage": "1d8+1 piercing"
+        }
+      ]
+    },
+    {
+      "name": "Skeleton",
+      "ac": 13,
+      "hp": 13,
+      "dex": 2,
+      "passive_perception": 9,
+      "stealth": 2,
+      "xp": 50,
+      "attacks": [
+        {
+          "name": "Shortsword",
+          "bonus": 4,
+          "damage": "1d6+2 piercing"
+        },
+        {
+          "name": "Shortbow",
+          "bonus": 4,
+          "damage": "1d6+2 piercing"
+        }
+      ]
+    },
+    {
+      "name": "Zombie",
+      "ac": 8,
+      "hp": 22,
+      "dex": -2,
+      "passive_perception": 8,
+      "stealth": -2,
+      "xp": 50,
+      "attacks": [
+        {
+          "name": "Slam",
+          "bonus": 3,
+          "damage": "1d6+1 bludgeoning"
+        }
+      ]
+    },
+    {
+      "name": "Ghoul",
+      "ac": 12,
+      "hp": 22,
+      "dex": 2,
+      "passive_perception": 10,
+      "stealth": 2,
+      "xp": 200,
+      "attacks": [
+        {
+          "name": "Claws",
+          "bonus": 4,
+          "damage": "2d4+2 slashing"
+        },
+        {
+          "name": "Bite",
+          "bonus": 2,
+          "damage": "2d6+2 piercing"
+        }
+      ]
+    },
+    {
+      "name": "Shadow",
+      "ac": 12,
+      "hp": 16,
+      "dex": 2,
+      "passive_perception": 10,
+      "stealth": 4,
+      "xp": 100,
+      "attacks": [
+        {
+          "name": "Strength Drain",
+          "bonus": 4,
+          "damage": "2d6+2 necrotic"
+        }
+      ]
+    },
+    {
+      "name": "Wolf",
+      "ac": 13,
+      "hp": 11,
+      "dex": 2,
+      "passive_perception": 13,
+      "stealth": 4,
+      "xp": 50,
+      "attacks": [
+        {
+          "name": "Bite",
+          "bonus": 4,
+          "damage": "2d4+2 piercing"
+        }
+      ]
+    },
+    {
+      "name": "Dire wolf",
+      "ac": 14,
+      "hp": 37,
+      "dex": 2,
+      "passive_perception": 13,
+      "stealth": 4,
+      "xp": 200,
+      "attacks": [
+        {
+          "name": "Bite",
+          "bonus": 5,
+          "damage": "2d6+3 piercing"
+        }
+      ]
+    },
+    {
+      "name": "Giant rat",
+      "ac": 12,
+      "hp": 7,
+      "dex": 2,
+      "passive_perception": 10,
+      "stealth": 2,
+      "xp": 25,
+      "attacks": [
+        {
+          "name": "Bite",
+          "bonus": 4,
+          "damage": "1d4+2 piercing"
+        }
+      ]
+    },
+    {
+      "name": "Giant spider",
+      "ac": 14,
+      "hp": 26,
+      "dex": 3,
+      "passive_perception": 10,
+      "stealth": 7,
+      "xp": 200,
+      "attacks": [
+        {
+          "name": "Bite",
+          "bonus": 5,
+          "damage": "1d8+3 piercing"
+        },
+        {
+          "name": "Web",
+          "bonus": 5,
+          "damage": ""
+        }
+      ]
+    },
+    {
+      "name": "Stirge",
+      "ac": 14,
+      "hp": 2,
+      "dex": 3,
+      "passive_perception": 9,
+      "stealth": 3,
+      "xp": 25,
+      "attacks": [
+        {
+          "name": "Blood Drain",
+          "bonus": 5,
+          "damage": "1d4+3 piercing"
+        }
+      ]
+    },
+    {
+      "name": "Brown bear",
+      "ac": 11,
+      "hp": 34,
+      "dex": 0,
+      "passive_perception": 13,
+      "stealth": 0,
+      "xp": 200,
+      "attacks": [
+        {
+          "name": "Bite",
+          "bonus": 6,
+          "damage": "1d8+4 piercing"
+        },
+        {
+          "name": "Claws",
+          "bonus": 6,
+          "damage": "2d6+4 slashing"
+        }
+      ]
+    },
+    {
+      "name": "Owlbear",
+      "ac": 13,
+      "hp": 59,
+      "dex": 1,
+      "passive_perception": 13,
+      "stealth": 1,
+      "xp": 700,
+      "attacks": [
+        {
+          "name": "Beak",
+          "bonus": 7,
+          "damage": "1d10+5 piercing"
+        },
+        {
+          "name": "Claws",
+          "bonus": 7,
+          "damage": "2d8+5 slashing"
+        }
+      ]
+    },
+    {
+      "name": "Crocodile",
+      "ac": 12,
+      "hp": 19,
+      "dex": 0,
+      "passive_perception": 10,
+      "stealth": 2,
+      "xp": 100,
+      "attacks": [
+        {
+          "name": "Bite",
+          "bonus": 4,
+          "damage": "1d10+2 piercing"
+        }
+      ]
+    },
+    {
+      "name": "Lizardfolk",
+      "ac": 15,
+      "hp": 22,
+      "dex": 0,
+      "passive_perception": 13,
+      "stealth": 4,
+      "xp": 100,
+      "attacks": [
+        {
+          "name": "Javelin",
+          "bonus": 4,
+          "damage": "1d6+2 piercing"
+        },
+        {
+          "name": "Bite",
+          "bonus": 4,
+          "damage": "1d6+2 piercing"
+        }
+      ]
+    },
+    {
+      "name": "Ogre",
+      "ac": 11,
+      "hp": 59,
+      "dex": -1,
+      "passive_perception": 8,
+      "stealth": -1,
+      "xp": 450,
+      "attacks": [
+        {
+          "name": "Greatclub",
+          "bonus": 6,
+          "damage": "2d8+4 bludgeoning"
+        },
+        {
+          "name": "Javelin",
+          "bonus": 6,
+          "damage": "2d6+4 piercing"
+        }
+      ]
+    },
+    {
+      "name": "Troll",
+      "ac": 15,
+      "hp": 84,
+      "dex": 1,
+      "passive_perception": 12,
+      "stealth": 1,
+      "xp": 1800,
+      "attacks": [
+        {
+          "name": "Bite",
+          "bonus": 7,
+          "damage": "1d6+4 piercing"
+        },
+        {
+          "name": "Claw",
+          "bonus": 7,
+          "damage": "2d6+4 slashing"
+        }
+      ]
+    },
+    {
+      "name": "Gelatinous cube",
+      "ac": 6,
+      "hp": 84,
+      "dex": -4,
+      "passive_perception": 8,
+      "stealth": -4,
+      "xp": 450,
+      "attacks": [
+        {
+          "name": "Pseudopod",
+          "bonus": 4,
+          "damage": "3d6 acid"
+        }
+      ]
+    },
+    {
+      "name": "Bandit",
+      "ac": 12,
+      "hp": 11,
+      "dex": 1,
+      "passive_perception": 10,
+      "stealth": 1,
+      "xp": 25,
+      "attacks": [
+        {
+          "name": "Scimitar",
+          "bonus": 3,
+          "damage": "1d6+1 slashing"
+        },
+        {
+          "name": "Light crossbow",
+          "bonus": 3,
+          "damage": "1d8+1 piercing"
+        }
+      ]
+    },
+    {
+      "name": "Bandit captain",
+      "ac": 15,
+      "hp": 65,
+      "dex": 3,
+      "passive_perception": 10,
+      "stealth": 3,
+      "xp": 450,
+      "attacks": [
+        {
+          "name": "Scimitar",
+          "bonus": 5,
+          "damage": "1d6+3 slashing"
+        },
+        {
+          "name": "Dagger",
+          "bonus": 5,
+          "damage": "1d4+3 piercing"
+        }
+      ]
+    },
+    {
+      "name": "Thug",
+      "ac": 11,
+      "hp": 32,
+      "dex": 0,
+      "passive_perception": 10,
+      "stealth": 0,
+      "xp": 100,
+      "attacks": [
+        {
+          "name": "Mace",
+          "bonus": 4,
+          "damage": "1d6+2 bludgeoning"
+        },
+        {
+          "name": "Heavy crossbow",
+          "bonus": 2,
+          "damage": "1d10 piercing"
+        }
+      ]
+    },
+    {
+      "name": "Guard",
+      "ac": 16,
+      "hp": 11,
+      "dex": 1,
+      "passive_perception": 12,
+      "stealth": 1,
+      "xp": 25,
+      "attacks": [
+        {
+          "name": "Spear",
+          "bonus": 3,
+          "damage": "1d6+1 piercing"
+        }
+      ]
+    },
+    {
+      "name": "Cultist",
+      "ac": 12,
+      "hp": 9,
+      "dex": 1,
+      "passive_perception": 10,
+      "stealth": 1,
+      "xp": 25,
+      "attacks": [
+        {
+          "name": "Scimitar",
+          "bonus": 3,
+          "damage": "1d6+1 slashing"
+        }
+      ]
+    },
+    {
+      "name": "Acolyte",
+      "ac": 10,
+      "hp": 9,
+      "dex": 0,
+      "passive_perception": 12,
+      "stealth": 0,
+      "xp": 50,
+      "attacks": [
+        {
+          "name": "Club",
+          "bonus": 2,
+          "damage": "1d4 bludgeoning"
+        }
+      ]
+    },
+    {
+      "name": "Commoner",
+      "ac": 10,
+      "hp": 4,
+      "dex": 0,
+      "passive_perception": 10,
+      "stealth": 0,
+      "xp": 10,
+      "attacks": [
+        {
+          "name": "Club",
+          "bonus": 2,
+          "damage": "1d4 bludgeoning"
+        }
+      ]
+    },
+    {
+      "name": "Veteran",
+      "ac": 17,
+      "hp": 58,
+      "dex": 1,
+      "passive_perception": 12,
+      "stealth": 1,
+      "xp": 700,
+      "attacks": [
+        {
+          "name": "Longsword",
+          "bonus": 5,
+          "damage": "1d8+3 slashing"
+        },
+        {
+          "name": "Heavy crossbow",
+          "bonus": 3,
+          "damage": "1d10+1 piercing"
+        }
+      ]
+    }
+  ]
+}

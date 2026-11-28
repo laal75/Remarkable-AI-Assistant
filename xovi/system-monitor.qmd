@@ -1,0 +1,395 @@
+; Task manager: a "Task manager" entry in the library sidebar, just under the AppLoad entry,
+; which opens a full-screen view of the tablet resources (CPU, memory, swap, storage, batteries,
+; temperatures) and its busiest programs, with a button to end a program.
+; Needs the qt-command-executor xovi extension, /home/root/ghostwriter/systop and
+; /home/root/ghostwriter/system-icon.svg. Paper Pro, OS 3.29.
+;
+; systop keeps /tmp/systop.json up to date in the background while the view is open (a
+; reading takes about half a second, too long to hold up the screen with); the view reads
+; that file every second and touches /tmp/systop-alive, so the loop ends by itself soon
+; after the view closes, even if xochitl does not get to say so.
+;
+; The sidebar entry is made as the AppLoad entry is (asivery/rm-appload, GPL-3.0), and is
+; put after the same item: the AppLoad entry, applied after this file, goes in straight
+; after that item, so this one ends up just under it.
+; SPDX-License-Identifier: GPL-3.0-only
+
+; The entry, in the library sidebar
+AFFECT [[4911547370760691430]]
+    TRAVERSE [[8397993708429497603]] > [[14125623155555875541]]#[[15885405667098360701]]
+        LOCATE AFTER [[425121728314878811.1431044926412809632]]#[[4073320024908197661]]
+        INSERT {
+            ~&425121728314878811&~.~&452264033555071090&~ {
+                ~&5972374&~: openTaskManager
+                ~&8399878573055752961&~: "openTaskManager"
+                ~&6504315758&~: "Task manager"
+                ~&8399601734642709923&~: "/home/root/ghostwriter/system-icon.svg"
+                ~&233726547792244&~: ~&6504329801&~
+                ~&254542236275632405&~: {
+                    ~&6504254477&~.~&7083211098251&~();
+                    ~&254540341572282132&~.gwTasksOpen = ~&6504329801&~;
+                }
+                ~&7081629735527&~.~&17520348323745447649&~: ~&7081293686258&~.~&7082020628281&~.~&15061686673205541622&~
+                ~&7081629735527&~.~&7797818826744279624&~: ~&7083038346995&~.~&214646099849&~
+            }
+        }
+    END TRAVERSE
+END AFFECT
+
+; The view, over the whole library
+AFFECT [[8850026134298937527]]
+    IMPORT QtQuick 2.15
+    IMPORT net.asivery.CommandExecutor 1.0
+    TRAVERSE [[8397993708429497603]]
+        LOCATE BEFORE ALL
+        INSERT {
+            property ~&6503679477&~ gwTasksOpen: ~&214625660372&~
+        }
+        LOCATE AFTER ALL
+        INSERT {
+            Rectangle {
+                id: gwTasks
+                anchors.fill: parent
+                z: 100000
+                visible: gwTasksOpen
+                color: "white"
+
+                property var gwInfo: null
+                // The last reading as read, so the view is only redrawn when it changes
+                property string gwLastText: ""
+                property string gwSort: "cpu"
+                // The program whose End was tapped once: a second tap ends it
+                property int gwConfirm: 0
+                property string gwMessage: ""
+
+                CommandExecutor { id: gwTasksExec }
+
+                function gwSystop(args) {
+                    try {
+                        var result = JSON.parse(gwTasksExec.executeCommand("/home/root/ghostwriter/systop", args));
+                        return JSON.parse(result.stdout);
+                    } catch (error) {
+                        console.log("task manager: " + error);
+                        return null;
+                    }
+                }
+
+                function gwRead() {
+                    try {
+                        var request = new XMLHttpRequest();
+                        request.open("GET", "file:///tmp/systop.json", false);
+                        request.send(null);
+                        var text = request.responseText;
+                        if (text.length > 0 && text !== gwTasks.gwLastText) {
+                            gwTasks.gwInfo = JSON.parse(text);
+                            gwTasks.gwLastText = text;
+                        }
+                    } catch (error) {
+                        console.log("task manager read: " + error);
+                    }
+                    // Still looking: the background loop keeps going
+                    try {
+                        var alive = new XMLHttpRequest();
+                        alive.open("PUT", "file:///tmp/systop-alive", false);
+                        alive.send("open");
+                    } catch (error) {
+                        console.log("task manager alive: " + error);
+                    }
+                }
+
+                function gwSize(kb) {
+                    if (kb >= 1048576) return (kb / 1048576).toFixed(1) + " GB";
+                    if (kb >= 1024) return Math.round(kb / 1024) + " MB";
+                    return kb + " kB";
+                }
+
+                function gwUptime(seconds) {
+                    var days = Math.floor(seconds / 86400);
+                    var hours = Math.floor((seconds % 86400) / 3600);
+                    var minutes = Math.floor((seconds % 3600) / 60);
+                    if (days > 0) return days + " d " + hours + " h";
+                    if (hours > 0) return hours + " h " + minutes + " min";
+                    return minutes + " min";
+                }
+
+                // One row per resource: its name, how full (0 to 1), and the figures
+                function gwRows() {
+                    var info = gwTasks.gwInfo;
+                    if (!info) return [];
+                    var rows = [];
+                    rows.push({ label: "CPU", part: info.cpu / 100, text: Math.round(info.cpu) + "%  of " + info.cores + " cores, load " + info.load });
+                    var memoryUsed = info.mem_total - info.mem_available;
+                    rows.push({ label: "Memory", part: memoryUsed / info.mem_total, text: gwSize(memoryUsed) + " of " + gwSize(info.mem_total) });
+                    var swapUsed = info.swap_total - info.swap_free;
+                    if (info.swap_total > 0) rows.push({ label: "Swap", part: swapUsed / info.swap_total, text: gwSize(swapUsed) + " of " + gwSize(info.swap_total) });
+                    for (var i = 0; i < info.disks.length; i++) {
+                        var disk = info.disks[i];
+                        rows.push({ label: disk.mount === "/" ? "System" : "Storage", part: disk.used / disk.size, text: gwSize(disk.used) + " of " + gwSize(disk.size) });
+                    }
+                    rows.push({ label: "Battery", part: info.battery / 100, text: info.battery + "%  " + info.battery_status + ", " + Math.round(info.battery_temp) + " °C", low: info.battery <= 15 });
+                    if (info.pen >= 0) rows.push({ label: "Marker", part: info.pen / 100, text: info.pen + "%", low: info.pen <= 15 });
+                    return rows;
+                }
+
+                Timer {
+                    interval: 1000
+                    repeat: true
+                    running: gwTasks.visible
+                    triggeredOnStart: true
+                    onTriggered: gwTasks.gwRead()
+                }
+
+                onVisibleChanged: {
+                    gwTasks.gwConfirm = 0;
+                    gwTasks.gwMessage = "";
+                    gwTasks.gwLastText = "";
+                    if (visible) gwTasks.gwSystop(["start", gwTasks.gwSort]);
+                    else gwTasks.gwSystop(["stop"]);
+                }
+
+                // Taps on the view stay on the view
+                MouseArea {
+                    anchors.fill: parent
+                    onClicked: gwTasks.gwConfirm = 0
+                }
+
+                Column {
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    anchors.margins: 60
+                    spacing: 22
+
+                    Item {
+                        width: parent.width
+                        height: 96
+                        Text {
+                            anchors.left: parent.left
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: "Task manager"
+                            font.pixelSize: 52
+                            font.bold: true
+                            color: "black"
+                        }
+                        Rectangle {
+                            anchors.right: parent.right
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: 220
+                            height: 84
+                            radius: 12
+                            border.color: "black"
+                            border.width: 3
+                            color: "white"
+                            Text {
+                                anchors.centerIn: parent
+                                text: "Close"
+                                font.pixelSize: 34
+                                font.bold: true
+                                color: "black"
+                            }
+                            MouseArea {
+                                anchors.fill: parent
+                                onClicked: gwTasksOpen = false
+                            }
+                        }
+                    }
+
+                    Text {
+                        visible: !gwTasks.gwInfo
+                        text: "Reading..."
+                        font.pixelSize: 34
+                        color: "black"
+                    }
+
+                    // The resources, each with a bar of how full it is
+                    Repeater {
+                        model: gwTasks.gwInfo ? gwTasks.gwRows() : []
+                        Row {
+                            spacing: 24
+                            height: 56
+                            Text {
+                                width: 200
+                                anchors.verticalCenter: parent.verticalCenter
+                                text: modelData.label
+                                font.pixelSize: 34
+                                font.bold: true
+                                color: "black"
+                            }
+                            Rectangle {
+                                width: 560
+                                height: 40
+                                anchors.verticalCenter: parent.verticalCenter
+                                border.color: "black"
+                                border.width: 3
+                                radius: 8
+                                color: "white"
+                                Rectangle {
+                                    x: 3
+                                    y: 3
+                                    height: parent.height - 6
+                                    width: Math.max(0, Math.min(1, modelData.part)) * (parent.width - 6)
+                                    radius: 5
+                                    color: (modelData.low || modelData.part > 0.9) ? "#c62828" : "#333333"
+                                }
+                            }
+                            Text {
+                                anchors.verticalCenter: parent.verticalCenter
+                                text: modelData.text
+                                font.pixelSize: 32
+                                color: "black"
+                            }
+                        }
+                    }
+
+                    Text {
+                        visible: !!gwTasks.gwInfo
+                        text: gwTasks.gwInfo ? ("CPU " + Math.round(gwTasks.gwInfo.cpu_temp) + " °C      Up " + gwTasks.gwUptime(gwTasks.gwInfo.uptime) + "      " + gwTasks.gwInfo.programs + " programs running") : ""
+                        font.pixelSize: 32
+                        color: "black"
+                    }
+
+                    Rectangle { width: parent.width; height: 3; color: "black" }
+
+                    // The busiest programs, by CPU or by memory
+                    Item {
+                        width: parent.width
+                        height: 84
+                        Text {
+                            anchors.left: parent.left
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: "Programs"
+                            font.pixelSize: 40
+                            font.bold: true
+                            color: "black"
+                        }
+                        Row {
+                            anchors.right: parent.right
+                            anchors.verticalCenter: parent.verticalCenter
+                            spacing: 14
+                            Repeater {
+                                model: ListModel {
+                                    ListElement { sort: "cpu"; label: "By CPU" }
+                                    ListElement { sort: "mem"; label: "By memory" }
+                                }
+                                Rectangle {
+                                    width: 240
+                                    height: 76
+                                    radius: 10
+                                    border.color: "black"
+                                    border.width: 3
+                                    color: gwTasks.gwSort === model.sort ? "black" : "white"
+                                    Text {
+                                        anchors.centerIn: parent
+                                        text: model.label
+                                        font.pixelSize: 30
+                                        color: gwTasks.gwSort === model.sort ? "white" : "black"
+                                    }
+                                    MouseArea {
+                                        anchors.fill: parent
+                                        onClicked: {
+                                            gwTasks.gwSort = model.sort;
+                                            gwTasks.gwConfirm = 0;
+                                            gwTasks.gwSystop(["sort", model.sort]);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Row {
+                        spacing: 0
+                        Text { width: 640; text: "Program"; font.pixelSize: 28; color: "#555555" }
+                        Text { width: 180; text: "Number"; font.pixelSize: 28; color: "#555555" }
+                        Text { width: 170; text: "CPU"; font.pixelSize: 28; color: "#555555" }
+                        Text { width: 250; text: "Memory"; font.pixelSize: 28; color: "#555555" }
+                    }
+
+                    Repeater {
+                        model: gwTasks.gwInfo ? gwTasks.gwInfo.list : []
+                        Row {
+                            height: 76
+                            spacing: 0
+                            Text {
+                                width: 640
+                                anchors.verticalCenter: parent.verticalCenter
+                                text: modelData.name
+                                elide: Text.ElideRight
+                                font.pixelSize: 32
+                                font.bold: !modelData.protected
+                                color: "black"
+                            }
+                            Text {
+                                width: 180
+                                anchors.verticalCenter: parent.verticalCenter
+                                text: modelData.pid
+                                font.pixelSize: 30
+                                color: "black"
+                            }
+                            Text {
+                                width: 170
+                                anchors.verticalCenter: parent.verticalCenter
+                                text: modelData.cpu.toFixed(1) + "%"
+                                font.pixelSize: 30
+                                color: "black"
+                            }
+                            Text {
+                                width: 250
+                                anchors.verticalCenter: parent.verticalCenter
+                                text: gwTasks.gwSize(modelData.mem)
+                                font.pixelSize: 30
+                                color: "black"
+                            }
+                            // The system's own programs cannot be ended from here
+                            Text {
+                                visible: modelData.protected
+                                width: 200
+                                anchors.verticalCenter: parent.verticalCenter
+                                text: "system"
+                                font.pixelSize: 26
+                                color: "#777777"
+                            }
+                            Rectangle {
+                                visible: !modelData.protected
+                                width: 200
+                                height: 64
+                                anchors.verticalCenter: parent.verticalCenter
+                                radius: 10
+                                border.color: gwTasks.gwConfirm === modelData.pid ? "#c62828" : "black"
+                                border.width: 3
+                                color: gwTasks.gwConfirm === modelData.pid ? "#c62828" : "white"
+                                Text {
+                                    anchors.centerIn: parent
+                                    text: gwTasks.gwConfirm === modelData.pid ? "Sure?" : "End"
+                                    font.pixelSize: 30
+                                    font.bold: true
+                                    color: gwTasks.gwConfirm === modelData.pid ? "white" : "black"
+                                }
+                                MouseArea {
+                                    anchors.fill: parent
+                                    onClicked: {
+                                        if (gwTasks.gwConfirm !== modelData.pid) {
+                                            gwTasks.gwConfirm = modelData.pid;
+                                            gwTasks.gwMessage = "Tap Sure? to end " + modelData.name;
+                                            return;
+                                        }
+                                        gwTasks.gwConfirm = 0;
+                                        var result = gwTasks.gwSystop(["end", String(modelData.pid)]);
+                                        gwTasks.gwMessage = result ? result.why : "Could not end " + modelData.name;
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Text {
+                        visible: gwTasks.gwMessage.length > 0
+                        text: gwTasks.gwMessage
+                        font.pixelSize: 30
+                        color: "black"
+                    }
+                }
+            }
+        }
+    END TRAVERSE
+END AFFECT

@@ -63,6 +63,9 @@ pub struct Config {
     /// How: "area" (only where it was written, as soon as each part is written) or "page" (the
     /// whole screen, once the reply is done)
     pub refresh_style: String,
+    /// The font notes, tables and marks are written in: "courier" (thick, typewriter-like) or
+    /// "handwriting"
+    pub font: String,
     /// When an answer does not fit below the writing: shrink (write it smaller), scroll (scroll
     /// the page up to make room) or next_page (write it on the next page, a new one after the last)
     pub when_full: String,
@@ -127,6 +130,7 @@ impl Default for Config {
             text_size: "medium".to_string(),
             refresh_after_reply: true,
             refresh_style: "area".to_string(),
+            font: "courier".to_string(),
             when_full: "shrink".to_string(),
             image_url: None,
             draw_maps: true,

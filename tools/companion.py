@@ -1,4 +1,5 @@
-"""The companion PDF of a notebook: its maps and portraits in full colour, a page each.
+"""The companion PDF of a notebook (or, in a game, of a campaign: a folder of notebooks): its maps and
+portraits in full colour, a page each.
 
 Kept on this PC under <AI-Assistant>/data/companion/<notebook id>/, and sent to the reMarkable cloud
 with rmapi (github.com/ddvk/rmapi) after each new page, to sync down to the tablet as a document
@@ -21,6 +22,8 @@ log = logging.getLogger("companion")
 
 # A page the shape of the Paper Pro's screen
 PAGE = (1620, 2160)
+# The pictures in the PDF: smaller, so that the tablet needs less memory to show them
+PDF_PAGE = (1080, 1440)
 MARGIN = 90
 TITLE_SIZE = 72
 CAPTION_SIZE = 44
@@ -76,9 +79,18 @@ class Companions:
         with self.lock:
             here = self._dir(notebook_id)
             os.makedirs(os.path.join(here, "pages"), exist_ok=True)
-            name = f"{(notebook_name or 'Notebook').strip()} - Maps and Portraits"
-            with open(os.path.join(here, "name.txt"), "w") as f:
-                f.write(name)
+            # Named once, when it is first made, and kept by that name: renaming the notebook (or
+            # the campaign's folder) must not make another
+            name_file = os.path.join(here, "name.txt")
+            try:
+                with open(name_file) as f:
+                    name = f.read().strip()
+            except OSError:
+                name = ""
+            if not name:
+                name = f"{(notebook_name or 'Notebook').strip()} - Maps and Portraits"
+                with open(name_file, "w") as f:
+                    f.write(name)
             pages = sorted(glob.glob(os.path.join(here, "pages", "*.png")))
             number = len(pages) + 1
             page = self._page(title, caption, picture, number)
@@ -87,8 +99,12 @@ class Companions:
             pages.append(page_path)
 
             pdf_path = os.path.join(here, f"{safe_file_name(name)}.pdf")
-            images = [Image.open(path).convert("RGB") for path in pages]
-            images[0].save(pdf_path, "PDF", resolution=200.0, save_all=True, append_images=images[1:])
+            # The tablet decodes a page's whole picture to show it, or its thumbnail: at its full
+            # screen size, a PDF of many such pages can fill the notebook app's memory ("Memory
+            # full, not loading"). Two thirds of that size is less than half the memory, and the
+            # portraits are painted smaller than that anyway.
+            images = [Image.open(path).convert("RGB").resize(PDF_PAGE, Image.LANCZOS) for path in pages]
+            images[0].save(pdf_path, "PDF", resolution=200.0 * PDF_PAGE[0] / PAGE[0], quality=85, save_all=True, append_images=images[1:])
             log.info("Page %d of %r: %s", number, name, title)
 
             uploaded, error = self._upload(pdf_path, first=number == 1, folder=folder)

@@ -73,8 +73,15 @@ enum Commands {
     Tap { x: i32, y: i32 },
     /// Two-finger tap at a virtual coordinate (triggers undo in reMarkable)
     TwoFingerTap { x: i32, y: i32 },
+    /// Two-finger pinch about a virtual coordinate: the fingers from `from` to `to` pixels
+    /// apart, across (apart to zoom in, together to zoom out)
+    Pinch { x: i32, y: i32, from: i32, to: i32 },
+    /// A pinch whose middle moves too: from (x1, y1) to (x2, y2), the fingers from `from` to `to` apart
+    PinchPan { x1: i32, y1: i32, x2: i32, y2: i32, from: i32, to: i32 },
     /// Touch swipe gesture between two virtual coordinates
     Swipe { x1: i32, y1: i32, x2: i32, y2: i32 },
+    /// A one-finger drag up by `by`, in `steps` steps `step_ms` apart, held `hold_ms` before letting go
+    Drag { x: i32, y: i32, by: i32, steps: i32, step_ms: u64, hold_ms: u64 },
     /// Navigate to a new page (swipe left, then tap new-page button)
     NewPage,
     /// Undo last stroke (two-finger tap at center)
@@ -136,6 +143,10 @@ enum Commands {
         /// The pen to plan for: fineliner (thin) or ballpoint (medium)
         #[arg(long, default_value = "fineliner")]
         pen: String,
+        /// Plan for a line this many pixels wide on the screen (as the pen draws when the page
+        /// is zoomed in), instead of the pen's own
+        #[arg(long)]
+        rows: Option<usize>,
         /// Plan it this many more times first, pausing before each, and report how long each took
         #[arg(long, default_value_t = 0)]
         repeat: usize,
@@ -460,6 +471,28 @@ async fn main() -> Result<()> {
             println!("Two-finger tapped at ({}, {})", x, y);
         }
 
+        Commands::PinchPan { x1, y1, x2, y2, from, to } => {
+            let mut touch = Touch::new(false, TriggerCorner::UpperRight)?;
+            touch.pinch((x1, y1), (x2, y2), from, to).await?;
+            println!("Pinched from ({}, {}) to ({}, {}), {} to {} px apart", x1, y1, x2, y2, from, to);
+        }
+
+        Commands::Pinch { x, y, from, to } => {
+            pinch(x, y, from, to).await?;
+            println!("Pinched about ({}, {}) from {} to {} px apart", x, y, from, to);
+        }
+
+        Commands::Drag { x, y, by, steps, step_ms, hold_ms } => {
+            let mut touch = Touch::new(false, TriggerCorner::UpperRight)?;
+            touch.touch_start((x, y)).await?;
+            for step in 1..=steps {
+                touch.goto_xy((x, y - by * step / steps)).await?;
+                sleep(Duration::from_millis(step_ms)).await;
+            }
+            sleep(Duration::from_millis(hold_ms)).await;
+            touch.touch_stop().await?;
+            println!("Dragged up {by} from ({x}, {y}) in {steps} steps of {step_ms} ms, held {hold_ms} ms");
+        }
         Commands::Swipe { x1, y1, x2, y2 } => {
             let mut touch = Touch::new(false, TriggerCorner::UpperRight)?;
             touch.touch_start((x1, y1)).await?;
@@ -650,11 +683,15 @@ async fn main() -> Result<()> {
             page,
             stipple,
             pen,
+            rows,
             repeat,
             pause_ms,
             spin,
         } => {
-            let pen = DrawingPen::from_name(&pen)?.model();
+            let pen = match rows {
+                Some(rows) => PenModel { rows, ..DrawingPen::from_name(&pen)?.model() },
+                None => DrawingPen::from_name(&pen)?.model(),
+            };
             let (width, height) = page.split_once('x').ok_or_else(|| anyhow::anyhow!("--page looks like 1632x2154"))?;
             let page_size = (width.parse()?, height.parse()?);
             let svg = std::fs::read_to_string(&svg_path)?;
@@ -1384,6 +1421,43 @@ async fn with_fineliner<F: FnOnce() -> Result<()>>(f: F) -> Result<()> {
     println!("elapsed_ms={}", started.elapsed().as_millis());
     touch.restore_tool(previous).await?;
     result
+}
+
+async fn pinch(x: i32, y: i32, from: i32, to: i32) -> Result<()> {
+    let mut device = Device::open(TOUCH_DEVICE)?;
+    let finger = |slot: i32, id: i32, (tx, ty): (i32, i32), down: bool| -> Vec<InputEvent> {
+        let mut events = vec![InputEvent::new(EvdevEventType::ABSOLUTE.0, ABS_MT_SLOT, slot)];
+        if down {
+            events.extend([
+                InputEvent::new(EvdevEventType::ABSOLUTE.0, ABS_MT_TRACKING_ID, id),
+                InputEvent::new(EvdevEventType::ABSOLUTE.0, ABS_MT_PRESSURE, 100),
+                InputEvent::new(EvdevEventType::ABSOLUTE.0, ABS_MT_TOUCH_MAJOR, 17),
+                InputEvent::new(EvdevEventType::ABSOLUTE.0, ABS_MT_TOUCH_MINOR, 17),
+                InputEvent::new(EvdevEventType::ABSOLUTE.0, ABS_MT_ORIENTATION, 4),
+            ]);
+        }
+        events.extend([InputEvent::new(EvdevEventType::ABSOLUTE.0, ABS_MT_POSITION_X, tx), InputEvent::new(EvdevEventType::ABSOLUTE.0, ABS_MT_POSITION_Y, ty)]);
+        events
+    };
+    let steps = 30;
+    for step in 0..=steps {
+        let apart = from + (to - from) * step / steps;
+        let (a, b) = (virtual_to_touch(x - apart / 2, y), virtual_to_touch(x + apart / 2, y));
+        let mut events = finger(0, 21, a, step == 0);
+        events.extend(finger(1, 22, b, step == 0));
+        events.push(InputEvent::new(EvdevEventType::SYNCHRONIZATION.0, 0, 0));
+        device.send_events(&events)?;
+        sleep(Duration::from_millis(15)).await;
+    }
+    sleep(Duration::from_millis(150)).await;
+    device.send_events(&[
+        InputEvent::new(EvdevEventType::ABSOLUTE.0, ABS_MT_SLOT, 0),
+        InputEvent::new(EvdevEventType::ABSOLUTE.0, ABS_MT_TRACKING_ID, -1),
+        InputEvent::new(EvdevEventType::ABSOLUTE.0, ABS_MT_SLOT, 1),
+        InputEvent::new(EvdevEventType::ABSOLUTE.0, ABS_MT_TRACKING_ID, -1),
+        InputEvent::new(EvdevEventType::SYNCHRONIZATION.0, 0, 0),
+    ])?;
+    Ok(())
 }
 
 async fn two_finger_tap(x: i32, y: i32) -> Result<()> {

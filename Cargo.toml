@@ -41,3 +41,8 @@ path = "src/bin/experiment.rs"
 # strip = true  # Automatically strip symbols from the binary.
 # opt-level = "z"  # Optimize for size.
 # lto = true
+
+[features]
+# Build for the reMarkable Paper Pro Move: its smaller screen gets a working page of the
+# same real size per unit as the Paper Pro's (see src/device.rs)
+move = []

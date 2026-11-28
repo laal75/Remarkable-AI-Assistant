@@ -1,0 +1,18 @@
+{
+  "name": "draw_progression",
+  "description": "Draw a character's class path on the page, like a skill tree to tick off: level 1 at the bottom to 20 at the top, each level's features, the choices to make (fighting style, subclass, ability score improvements) left blank to write in, and the spell slots, with the levels the character has reached ticked. It is drawn under the writing at full size, the page scrolled on as need be. Use when the player asks for a level-up chart, skill tree or progression sheet.",
+  "internal_command": "draw_progression",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "name": {
+        "type": "string",
+        "description": "The character, as in CHARACTERS"
+      },
+      "class": {
+        "type": "string",
+        "description": "The class, if not a character's (Paladin, Wizard...)"
+      }
+    }
+  }
+}

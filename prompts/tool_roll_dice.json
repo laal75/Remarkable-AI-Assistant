@@ -1,6 +1,6 @@
 {
   "name": "roll_dice",
-  "description": "Roll real dice for a tabletop role-playing game (Dungeons & Dragons): attacks, damage, skill checks, saving throws, initiative, or dice the writer asks for. The dice are rolled for real and the results written under the writing; then you are asked once more, with the results, to say what happens. Never make up a roll yourself.",
+  "description": "Roll real dice for Dungeons & Dragons 5th edition. For a player's character or a monster, say who rolls (\"character\" or \"creature\"), what kind of roll (\"kind\"), the skill, ability or weapon, and what it is against: the modifier is worked out from their character sheet or the monster's statistics, advantage and disadvantage applied (heavy armour gives disadvantage on Stealth by itself), the number to beat taken from what it is against (an attack: its armour class; Stealth: its passive Perception), an attack that hits rolls its damage at once, and a natural 20 on an attack is a critical hit (its damage dice doubled) and a natural 1 a miss. Initiative: one roll for each side's combatant. The results are written under the writing; then you are asked once more, with them, to say what happens. Never make up a roll, and never ask the player to roll.",
   "internal_command": "roll_dice",
   "parameters": {
     "type": "object",
@@ -25,7 +25,7 @@
           "properties": {
             "dice": {
               "type": "string",
-              "description": "The dice, with any modifier, e.g. \"d20+5\", \"2d6+3\", \"d4\", \"d100\""
+              "description": "The dice, e.g. \"d20+5\", \"2d6+3\", \"d100\": for a plain roll, or when the modifier cannot be worked out (a monster not in MONSTERS); otherwise worked out for you"
             },
             "for": {
               "type": "string",
@@ -33,11 +33,72 @@
             },
             "target": {
               "type": "integer",
-              "description": "For a check, attack or save: the number to meet or beat (DC or armour class); leave out for damage or plain rolls"
+              "description": "The number to meet or beat (a DC), when it is not from what the roll is against"
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "check",
+                "save",
+                "attack",
+                "damage",
+                "initiative",
+                "spell",
+                "death_save",
+                "plain"
+              ],
+              "description": "check: a skill or ability check; save: a saving throw; attack: an attack roll (its damage rolled too on a hit); damage: damage alone (e.g. a spell, a fall, or \"critical\"); initiative; spell: a spell cast (give spell; its attack or the targets' saving throw, damage or healing are worked out from the rules, and the slot spent); death_save: a character at 0 hit points rolls a death saving throw (a d20 alone: it is kept on the character); plain: just the dice"
+            },
+            "character": {
+              "type": "string",
+              "description": "The player's character rolling, as in CHARACTERS"
+            },
+            "creature": {
+              "type": "string",
+              "description": "The monster or person rolling, e.g. \"goblin\" (as in MONSTERS), \"town guard\""
+            },
+            "skill": {
+              "type": "string",
+              "description": "For a check: the skill (Stealth, Perception, Athletics...) or ability (STR, DEX...); for a save: the ability"
+            },
+            "weapon": {
+              "type": "string",
+              "description": "For an attack or damage: the weapon or attack, e.g. \"Claymore\", \"Scimitar\", \"rock\" (improvised), \"unarmed\""
+            },
+            "against": {
+              "type": "string",
+              "description": "Who it is against: for an attack, the target (its armour class is the number to beat); for Stealth, who is watching (their passive Perception is). A character's name or a creature's"
+            },
+            "advantage": {
+              "type": "boolean",
+              "description": "Roll two d20s and keep the higher (e.g. attacking an unseen or prone target in reach, help from an ally)"
+            },
+            "disadvantage": {
+              "type": "boolean",
+              "description": "Roll two d20s and keep the lower (e.g. attacking a target it cannot see, at long range, or while prone; a check while poisoned or frightened)"
+            },
+            "critical": {
+              "type": "boolean",
+              "description": "For damage: from a critical hit, its dice doubled"
+            },
+            "extra_damage": {
+              "type": "string",
+              "description": "For an attack: damage added on a hit, of its own type, as dice and type: \"2d8 radiant\" for a paladin's Divine Smite with a 1st-level slot (+1d8 a slot level above 1st, +1d8 against undead or fiends), Sneak Attack's \"1d6 piercing\", Hunter's Mark's \"1d6\". Rolled only on a hit, doubled on a critical hit, and written apart from the weapon's own damage."
+            },
+            "spell": {
+              "type": "string",
+              "description": "For kind spell: the spell's name, as in the rules (Fire Bolt, Cure Wounds, Fireball). Its spell attack or saving throw (against the caster's spell save DC), its dice by slot or by the caster's level, and its damage type are worked out for you; a character's spell slot is spent, and the cast refused if they have none left."
+            },
+            "slot_level": {
+              "type": "integer",
+              "description": "The spell slot's level it is cast with, if higher than the spell's own (upcasting); for Divine Smite, the slot spent (1 if not given)"
+            },
+            "smite": {
+              "type": "boolean",
+              "description": "For a paladin's attack: Divine Smite on a hit (from paladin level 2; spends a spell slot: 2d8 radiant with a level 1 slot, +1d8 a level higher, +1d8 against undead and fiends)"
             }
           },
           "required": [
-            "dice",
             "for"
           ]
         }

@@ -1,6 +1,6 @@
 {
   "name": "make_character",
-  "description": "Make a character for a tabletop role-playing game (Dungeons & Dragons 5th edition) and write its character sheet. You choose who they are; the six ability scores are rolled for real (four six-sided dice each, the lowest left out) and given out in the order you say - or, for a character who has scores already, give them in \"scores\" and they are kept. Hit points, modifiers, saving throws, skills, attacks and proficiency are worked out from them. If the official D&D character sheet is open on the screen, the character is written into its boxes; otherwise as tables. The character is remembered for the whole notebook.",
+  "description": "Make a character for a tabletop role-playing game (Dungeons & Dragons 5th edition) and write its character sheet. You choose who they are; the six ability scores are rolled for real (four six-sided dice each, the lowest left out) and given out in the order you say - or, for a character who has scores already, give them in \"scores\" and they are kept. Hit points, modifiers, saving throws, skills, attacks and proficiency are worked out from them. If a character sheet is on the screen (the official D&D sheet, or one drawn on the page before), the character is written into its boxes; with \"draw_sheet\", a character sheet is drawn on the page and the character written into it; otherwise as tables. On a sheet, the boxes the player has written in themselves are left as they are and only the empty ones filled in, so give what they wrote (name, race, class, scores and so on) to make the rest agree with it. The character is remembered for the whole notebook.",
   "internal_command": "make_character",
   "parameters": {
     "type": "object",
@@ -161,7 +161,7 @@
       },
       "scores": {
         "type": "array",
-        "description": "Only for a character who already has ability scores (e.g. written on the page): all six, bonuses included. Leave out to roll them.",
+        "description": "Ability scores the character has already (written on the page, or in the sheet's boxes by the player), bonuses included: all six, or only the ones written, and the others are rolled. Leave out to roll them all.",
         "items": {
           "type": "object",
           "properties": {
@@ -177,6 +177,14 @@
             "score"
           ]
         }
+      },
+      "draw_sheet": {
+        "type": "boolean",
+        "description": "true to draw a character sheet on this page and write the character into it: when the writer asks for the character on a character sheet, or to use this page as one, and the page is empty apart from the request. Leave out to write the character as tables."
+      },
+      "player": {
+        "type": "string",
+        "description": "Who plays the character, if the player has said or written it (the sheet's player name)"
       }
     },
     "required": [
@@ -187,7 +195,18 @@
       "ability_order",
       "armor_class",
       "skills",
-      "equipment"
+      "equipment",
+      "background",
+      "alignment",
+      "weapons",
+      "features",
+      "languages",
+      "proficiencies",
+      "personality",
+      "ideals",
+      "bonds",
+      "flaws",
+      "gold"
     ]
   }
 }

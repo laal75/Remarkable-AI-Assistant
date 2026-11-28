@@ -443,8 +443,55 @@ impl Touch {
         }
     }
 
+    /// A two-finger pinch: the fingers start `from_spread` pixels apart (one each side,
+    /// across) about `from`, and move to `to_spread` apart about `to`, in `steps`. Spreading
+    /// zooms in, closing zooms out; the page point first under the middle follows it to `to`.
+    pub async fn pinch(&mut self, from: (i32, i32), to: (i32, i32), from_spread: i32, to_spread: i32) -> Result<()> {
+        let TouchMode::Real { input_device: Some(device), device_model, .. } = &mut self.mode else {
+            debug!("Simulated pinch");
+            return Ok(());
+        };
+        let device_model = *device_model;
+        const STEPS: i32 = 30;
+        for step in 0..=STEPS {
+            let along = |a: i32, b: i32| a + (b - a) * step / STEPS;
+            let (x, y) = (along(from.0, to.0), along(from.1, to.1));
+            let half = along(from_spread, to_spread) / 2;
+            let mut events = Vec::new();
+            for (slot, id, finger) in [(0, 31, (x - half, y)), (1, 32, (x + half, y))] {
+                let (fx, fy) = Self::virtual_to_input(finger, &device_model);
+                events.push(InputEvent::new(EvdevEventType::ABSOLUTE.0, ABS_MT_SLOT, slot));
+                if step == 0 {
+                    events.extend([
+                        InputEvent::new(EvdevEventType::ABSOLUTE.0, ABS_MT_TRACKING_ID, id),
+                        InputEvent::new(EvdevEventType::ABSOLUTE.0, ABS_MT_PRESSURE, 100),
+                        InputEvent::new(EvdevEventType::ABSOLUTE.0, ABS_MT_TOUCH_MAJOR, 17),
+                        InputEvent::new(EvdevEventType::ABSOLUTE.0, ABS_MT_TOUCH_MINOR, 17),
+                        InputEvent::new(EvdevEventType::ABSOLUTE.0, ABS_MT_ORIENTATION, 4),
+                    ]);
+                }
+                events.push(InputEvent::new(EvdevEventType::ABSOLUTE.0, ABS_MT_POSITION_X, fx));
+                events.push(InputEvent::new(EvdevEventType::ABSOLUTE.0, ABS_MT_POSITION_Y, fy));
+            }
+            events.push(InputEvent::new(EvdevEventType::SYNCHRONIZATION.0, 0, 0));
+            device.send_events(&events)?;
+            sleep(Duration::from_millis(15)).await;
+        }
+        // Held still before letting go, so that it stays where it is
+        sleep(Duration::from_millis(250)).await;
+        device.send_events(&[
+            InputEvent::new(EvdevEventType::ABSOLUTE.0, ABS_MT_SLOT, 0),
+            InputEvent::new(EvdevEventType::ABSOLUTE.0, ABS_MT_TRACKING_ID, -1),
+            InputEvent::new(EvdevEventType::ABSOLUTE.0, ABS_MT_SLOT, 1),
+            InputEvent::new(EvdevEventType::ABSOLUTE.0, ABS_MT_TRACKING_ID, -1),
+            InputEvent::new(EvdevEventType::SYNCHRONIZATION.0, 0, 0),
+        ])?;
+        sleep(Duration::from_millis(1)).await;
+        Ok(())
+    }
+
     pub async fn tap_middle_bottom(&mut self) -> Result<()> {
-        self.touch_start((384, 1023)).await?; // middle bottom
+        self.touch_start((VIRTUAL_WIDTH as i32 / 2, VIRTUAL_HEIGHT as i32 - 1)).await?; // middle bottom
         sleep(Duration::from_millis(100)).await;
         self.touch_stop().await?;
         Ok(())
@@ -971,6 +1018,8 @@ impl Touch {
 mod tests {
     use super::*;
 
+    // Numbers for the Paper Pro's page, 768 x 1024
+    #[cfg(not(feature = "move"))]
     #[test]
     fn paper_pro_touch_coordinates_scale_directly() {
         let device = DeviceModel::RemarkablePaperPro;
@@ -978,12 +1027,22 @@ mod tests {
         assert_eq!(Touch::input_to_virtual((2065, 0), &device), (768, 0));
     }
 
+    // Numbers for the Paper Pro's page, 768 x 1024
+    #[cfg(not(feature = "move"))]
     #[test]
     fn rm2_touch_y_axis_is_flipped() {
         let device = DeviceModel::Remarkable2;
         assert_eq!(Touch::virtual_to_input((0, 0), &device), (0, 1872));
         assert_eq!(Touch::virtual_to_input((768, 1024), &device), (1404, 0));
         assert_eq!(Touch::input_to_virtual((1404, 1872), &device), (768, 0));
+    }
+
+    #[cfg(feature = "move")]
+    #[test]
+    fn paper_pro_move_touch_covers_its_page() {
+        let device = DeviceModel::RemarkablePaperProMove;
+        assert_eq!(Touch::virtual_to_input((VIRTUAL_WIDTH as i32, VIRTUAL_HEIGHT as i32), &device), (1248, 2208));
+        assert_eq!(Touch::input_to_virtual((1248, 0), &device), (VIRTUAL_WIDTH as i32, 0));
     }
 
     #[test]

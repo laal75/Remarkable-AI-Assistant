@@ -109,7 +109,9 @@ pub fn for_prompt(marks: &[Mark]) -> String {
         })
         .collect();
     format!(
-        "\n\nJUST MARKED - since your last reply the writer has marked these, newest first (in px of the 768 x 1024 page). What they marked is what they want looked at: deal with it first and above all else on the page - answer it, explain it, translate it, or correct it, as the writing around it asks. Use its y for near_y.\n{}",
+        "\n\nJUST MARKED - since your last reply the writer has marked these, newest first (in px of the {} x {} page). What they marked is what they want looked at: deal with it first and above all else on the page - answer it, explain it, translate it, or correct it, as the writing around it asks. Use its y for near_y.\n{}",
+        crate::device::VIRTUAL_WIDTH,
+        crate::device::VIRTUAL_HEIGHT,
         lines.join("\n")
     )
 }

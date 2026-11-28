@@ -28,10 +28,16 @@ pub const MOST_CHANGE_FOR_SAME_PAGE: f32 = 0.015;
 /// notices along the bottom ("Copied to clipboard...")
 const PAGE_LEFT: u32 = 64;
 const PAGE_TOP: u32 = 56;
-const PAGE_BOTTOM: u32 = 974;
+const PAGE_BOTTOM: u32 = crate::device::VIRTUAL_HEIGHT - 50;
 /// So does the AI settings panel (xovi/ghostwriter-button.qmd), over the bottom left of
 /// the page beside the toolbar, while it is open: left out then, with a little room around it
+/// The panel is sized in screen pixels: 560 wide, 140 from the left edge, its bottom 60 above
+/// the screen's, and at most about 1400 tall. That is a different part of the smaller page of
+/// the Paper Pro Move.
+#[cfg(not(feature = "move"))]
 const PANEL: (u32, u32, u32, u32) = (60, 340, 345, 1000);
+#[cfg(feature = "move")]
+const PANEL: (u32, u32, u32, u32) = (52, 95, 300, 680);
 /// The panel writes "open" or "closed" here as it opens and closes
 const PANEL_STATE_FILE: &str = "/tmp/ghostwriter-panel";
 
@@ -46,9 +52,11 @@ fn point_under_panel(index: usize) -> bool {
     under_panel(PAGE_LEFT + CELL / 2 + column * CELL, PAGE_TOP + CELL / 2 + row * CELL)
 }
 
-/// Whether the AI panel is open now
+/// Whether the AI panel is open now. (Closed by a tap beside it, it may not say so: an "open"
+/// more than a few minutes old is taken to be closed.)
 fn panel_open() -> bool {
-    std::fs::read_to_string(PANEL_STATE_FILE).is_ok_and(|state| state.trim() == "open")
+    let recent = std::fs::metadata(PANEL_STATE_FILE).and_then(|meta| meta.modified()).ok().and_then(|at| at.elapsed().ok()).is_some_and(|age| age < std::time::Duration::from_secs(300));
+    recent && std::fs::read_to_string(PANEL_STATE_FILE).is_ok_and(|state| state.trim() == "open")
 }
 
 /// A coarse picture of the screen: brightness at a grid of points, and whether the AI
@@ -140,8 +148,9 @@ impl Snapshot {
         changed as f32 / compared.max(1) as f32
     }
 
+    /// How many points there are across, as taken: from the middle of the first cell to the page's edge
     fn width() -> usize {
-        (VIRTUAL_WIDTH - PAGE_LEFT).div_ceil(CELL) as usize
+        (VIRTUAL_WIDTH - PAGE_LEFT - CELL / 2).div_ceil(CELL) as usize
     }
 
     /// How the ink of this snapshot's rows, moved `shift` pixels down (up if negative),
@@ -221,13 +230,14 @@ impl Snapshot {
 
     /// After ghostwriter scrolled the page up itself, how far its content moved up, in
     /// pixels (negative), and how far out the best match is. The page may jump much further
-    /// than the drag (near its end, xochitl scrolls on to extend it), so anything up to
-    /// nearly a screen is looked for: a strip of at least 120 px of the old page with some
-    /// writing in it must line up. Ghostwriter knows it scrolled up, so the match may be
-    /// less exact than for the writer's scroll: ink just drawn looks a little different
-    /// once it has settled.
+    /// than the drag: on the Paper Pro, letting go flings it on, often to the page's end
+    /// (822 px from the top), which leaves only 96 rows of what is compared (the top and
+    /// bottom of the screen are left out) still showing. So anything up to nearly a screen is
+    /// looked for: a strip of at least 64 px of the old page with some writing in it must
+    /// line up. Ghostwriter knows it scrolled up, so the match may be less exact than for the
+    /// writer's scroll: ink just drawn looks a little different once it has settled.
     pub fn scrolled_up_to(&self, other: &Snapshot) -> Option<(i32, f32)> {
-        const LEAST_OVERLAP: i32 = 120;
+        const LEAST_OVERLAP: i32 = 64;
         let height = self.profile.len() as i32;
         self.best_shift(other, -(height - LEAST_OVERLAP)..=-1, LEAST_OVERLAP, 0.0, 0.4)
     }
@@ -330,6 +340,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(feature = "move", ignore = "laid out on the Paper Pro's page")]
     fn the_ai_panel_opening_is_not_a_change() {
         let panel_closed = Snapshot::with_panel(page(&[(100, 100, 600, 300)]), false);
         // The panel: a white box with a black border and black text and buttons
@@ -390,6 +401,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(feature = "move", ignore = "laid out on the Paper Pro's page")]
     fn a_long_scroll_up_is_found_after_scrolling_on_purpose() {
         // Writing low on the screen, then the page scrolled up by 600 px
         let before = Snapshot::of(page(&[(100, 300, 600, 330), (100, 700, 500, 730), (100, 760, 650, 790), (100, 820, 400, 850)]));
@@ -403,6 +415,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(feature = "move", ignore = "laid out on the Paper Pro's page")]
     fn a_scroll_is_found_even_where_fresh_ink_has_since_darkened() {
         // Writing low on the screen, some of it still grey; then scrolled up 600 px, all of it black
         let grey = |boxes: &'static [(u32, u32, u32, u32)], grey: &'static [(u32, u32, u32, u32)]| {
@@ -416,6 +429,18 @@ mod tests {
 
         let (moved, _) = before.scrolled_up_to(&after).unwrap();
         assert_eq!(moved, -600);
+    }
+
+    #[test]
+    #[cfg_attr(feature = "move", ignore = "laid out on the Paper Pro's page")]
+    fn a_fling_to_the_end_of_the_page_is_found() {
+        // A level path drawn down to the bottom of the screen, then the page flung up 822 px:
+        // only its last three levels still show, along the top
+        let before = Snapshot::of(page(&[(100, 300, 600, 330), (100, 600, 500, 630), (80, 842, 430, 866), (80, 904, 415, 928), (80, 966, 330, 990), (118, 400, 122, 1000)]));
+        let after = Snapshot::of(page(&[(80, 20, 430, 44), (80, 82, 415, 106), (80, 144, 330, 168), (118, 0, 122, 178)]));
+
+        let (moved, _) = before.scrolled_up_to(&after).unwrap();
+        assert_eq!(moved, -822);
     }
 
     #[test]
@@ -435,9 +460,42 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(feature = "move", ignore = "laid out on the Paper Pro's page")]
     fn another_page_of_writing_is_not_a_scroll() {
         let page_one = Snapshot::of(page(&WRITING));
         let page_two = Snapshot::of(page(&[(120, 200, 700, 230), (300, 330, 650, 360), (100, 600, 450, 630)]));
+
+        assert!(page_one.scrolled_to(&page_two).is_none());
+    }
+
+    // The Paper Pro Move's page, 395 x 698
+
+    #[cfg(feature = "move")]
+    #[test]
+    fn on_the_move_the_scroll_made_for_room_is_found() {
+        // Writing low on the page, then scrolled up as far as ghostwriter scrolls (300 px)
+        let before = Snapshot::of(page(&[(80, 150, 330, 175), (80, 420, 300, 445), (80, 470, 340, 495), (80, 520, 250, 545)]));
+        let after = Snapshot::of(page(&[(80, 120, 300, 145), (80, 170, 340, 195), (80, 220, 250, 245)]));
+
+        let (moved, _) = before.scrolled_up_to(&after).unwrap();
+        assert_eq!(moved, -300);
+    }
+
+    #[cfg(feature = "move")]
+    #[test]
+    fn on_the_move_the_ai_panel_opening_is_not_a_change() {
+        let panel_closed = Snapshot::with_panel(page(&[(80, 100, 340, 300)]), false);
+        // The panel: a white box with a black border and black text and buttons
+        let panel_open = Snapshot::with_panel(page(&[(80, 100, 340, 300), (58, 102, 288, 106), (58, 670, 288, 674), (70, 140, 280, 170), (70, 400, 280, 440)]), true);
+
+        assert_eq!(panel_closed.changed_share(&panel_open), 0.0);
+    }
+
+    #[cfg(feature = "move")]
+    #[test]
+    fn on_the_move_another_page_of_writing_is_not_a_scroll() {
+        let page_one = Snapshot::of(page(&[(80, 100, 330, 130), (80, 200, 300, 230), (80, 300, 340, 330)]));
+        let page_two = Snapshot::of(page(&[(120, 140, 350, 170), (200, 260, 330, 290), (90, 500, 250, 530)]));
 
         assert!(page_one.scrolled_to(&page_two).is_none());
     }

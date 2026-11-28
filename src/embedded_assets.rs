@@ -21,12 +21,26 @@ pub fn get_uinput_module_data(version: &str) -> Option<Vec<u8>> {
 pub fn load_config(filename: &str) -> Result<String> {
     log::debug!("Loading config from {}", filename);
 
-    if std::path::Path::new(filename).exists() {
-        std::fs::read_to_string(filename).with_context(|| format!("Failed to read {filename}"))
+    let text = if std::path::Path::new(filename).exists() {
+        std::fs::read_to_string(filename).with_context(|| format!("Failed to read {filename}"))?
     } else {
         let asset = AssetPrompts::get(filename).with_context(|| format!("No file or bundled prompt named '{filename}'"))?;
-        Ok(String::from_utf8(asset.data.into_owned())?)
+        String::from_utf8(asset.data.into_owned())?
+    };
+    Ok(for_page_size(&text))
+}
+
+/// A prompt or tool definition with the page's size as it is on this tablet. They are
+/// written for the Paper Pro's page, 768 x 1024; where they give its size in these words,
+/// the size of the page here is put instead.
+pub fn for_page_size(text: &str) -> String {
+    use crate::device::{VIRTUAL_HEIGHT, VIRTUAL_WIDTH};
+    if (VIRTUAL_WIDTH, VIRTUAL_HEIGHT) == (768, 1024) {
+        return text.to_string();
     }
+    text.replace("768x1024", &format!("{VIRTUAL_WIDTH}x{VIRTUAL_HEIGHT}"))
+        .replace("768 x 1024", &format!("{VIRTUAL_WIDTH} x {VIRTUAL_HEIGHT}"))
+        .replace("1024 px tall", &format!("{VIRTUAL_HEIGHT} px tall"))
 }
 
 /// The tools a prompt file names in its "tools" list; draw_text and draw_svg if it names none.

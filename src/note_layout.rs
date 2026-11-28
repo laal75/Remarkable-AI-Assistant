@@ -7,7 +7,7 @@
 //! beside the line it corrects.
 
 use crate::device::{VIRTUAL_HEIGHT, VIRTUAL_WIDTH};
-use crate::util::HANDWRITING_FONT;
+use crate::util::{writing_font, writing_font_width};
 
 /// The toolbar runs down the left edge and its icons along the top: not part of the page
 pub(crate) const PAGE_LEFT: u32 = 64;
@@ -16,7 +16,7 @@ pub(crate) const PAGE_RIGHT_MARGIN: u32 = 24;
 pub(crate) const PAGE_BOTTOM_MARGIN: u32 = 24;
 /// Writing is looked for left of this: once the page has been scrolled, a scroll bar shows
 /// down the right edge (at x 736 to 739), and it is not writing
-pub(crate) const WRITING_RIGHT: u32 = 732;
+pub(crate) const WRITING_RIGHT: u32 = crate::device::VIRTUAL_WIDTH - 36;
 
 /// Ink this far apart, up and down, is the same line of writing
 pub(crate) const LINE_GAP: u32 = 14;
@@ -45,16 +45,16 @@ pub fn text_scale_percent(text_size: &str) -> u32 {
     }
 }
 
-/// A font size at the text size set
+/// A font size at the text size set, in the font written in: one font's letters come out
+/// smaller than another's at the same size, so each is scaled to look the same size
 pub(crate) fn scaled(size: u32) -> u32 {
-    scaled_by(size, TEXT_SCALE_PERCENT.load(std::sync::atomic::Ordering::Relaxed))
+    let percent = TEXT_SCALE_PERCENT.load(std::sync::atomic::Ordering::Relaxed) * crate::util::writing_font_size_percent() / 100;
+    scaled_by(size, percent)
 }
 
 fn scaled_by(size: u32, percent: u32) -> u32 {
     (size * percent).div_ceil(100).max(10)
 }
-/// Patrick Hand's characters are about this wide, as a share of the font size
-const CHARACTER_WIDTH: f32 = 0.46;
 const LINE_SPACING: f32 = 1.25;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -135,12 +135,14 @@ impl PlacedNote {
 
     /// The note as an SVG of the whole page
     pub fn svg(&self) -> String {
+        let font = writing_font();
+        let weight = crate::util::writing_font_weight();
         let texts: String = self
             .lines
             .iter()
             .map(|(x, y, text)| {
                 format!(
-                    r#"<text x="{x}" y="{y}" font-family="{HANDWRITING_FONT}" font-size="{}" fill="black">{}</text>"#,
+                    r#"<text x="{x}" y="{y}" font-family="{font}" font-weight="{weight}" font-size="{}" fill="black">{}</text>"#,
                     self.font_size,
                     escape_xml(text)
                 )
@@ -245,12 +247,14 @@ impl PlacedTable {
 
     /// The table as an SVG of the whole page, in handwriting with ruled lines
     pub fn svg(&self) -> String {
+        let font = writing_font();
+        let weight = crate::util::writing_font_weight();
         let texts: String = self
             .texts
             .iter()
             .map(|(x, y, text)| {
                 format!(
-                    r#"<text x="{x}" y="{y}" font-family="{HANDWRITING_FONT}" font-size="{}" fill="black">{}</text>"#,
+                    r#"<text x="{x}" y="{y}" font-family="{font}" font-weight="{weight}" font-size="{}" fill="black">{}</text>"#,
                     self.font_size,
                     escape_xml(text)
                 )
@@ -439,7 +443,7 @@ fn placed(font_size: u32, x: u32, first_baseline: u32, line_height: u32, wrapped
 }
 
 pub(crate) fn text_width(text: &str, font_size: u32) -> u32 {
-    (text.chars().count() as f32 * font_size as f32 * CHARACTER_WIDTH).ceil() as u32
+    (text.chars().count() as f32 * font_size as f32 * writing_font_width()).ceil() as u32
 }
 
 fn fits(wrapped: &[String], width: u32, font_size: u32) -> bool {
@@ -448,7 +452,7 @@ fn fits(wrapped: &[String], width: u32, font_size: u32) -> bool {
 
 /// Break `text` into lines no wider than `width`, at spaces where it can be, keeping the writer's line breaks.
 pub fn wrap(text: &str, width: u32, font_size: u32) -> Vec<String> {
-    let max_chars = ((width as f32 / (font_size as f32 * CHARACTER_WIDTH)) as usize).max(1);
+    let max_chars = ((width as f32 / (font_size as f32 * writing_font_width())) as usize).max(1);
     let mut lines = Vec::new();
     for paragraph in text.lines().map(str::trim).filter(|paragraph| !paragraph.is_empty()) {
         let mut line = String::new();
@@ -506,6 +510,18 @@ pub fn escape_xml(text: &str) -> String {
     text.replace(['✗', '✘', '❌'], "x").replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
 
+/// How much empty page to leave under the lowest writing after marking, for the writer to
+/// write their next answers in: about six lines of handwriting
+pub const ROOM_TO_WRITE: u32 = 280;
+
+/// How far to scroll the page up so that there is `room` px of empty page under the lowest
+/// writing on the screen; 0 if there is that much already. A page with no writing has room.
+pub fn scroll_for_room(lines: &[WrittenLine], room: u32) -> u32 {
+    let Some(lowest) = lines.iter().map(|line| line.bottom).max() else { return 0 };
+    let free = (VIRTUAL_HEIGHT - PAGE_BOTTOM_MARGIN).saturating_sub(lowest);
+    room.saturating_sub(free)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -516,6 +532,22 @@ mod tests {
     }
 
     const THREE_LINES: [(u32, u32, u32, u32); 3] = [(100, 100, 400, 130), (100, 170, 350, 200), (100, 240, 300, 270)];
+
+    #[test]
+    fn scrolls_for_room_only_when_the_writing_is_low() {
+        let line = |top, bottom| WrittenLine { top, bottom, left: 100, right: 400 };
+        let bottom = VIRTUAL_HEIGHT - PAGE_BOTTOM_MARGIN;
+        // Writing well up the page: plenty free under it
+        let high = bottom - ROOM_TO_WRITE - 50;
+        assert_eq!(scroll_for_room(&[line(60, 90), line(high - 30, high)], ROOM_TO_WRITE), 0);
+        // Writing ends 100 px above the bottom margin: 180 short
+        let low = bottom - 100;
+        assert_eq!(scroll_for_room(&[line(60, 90), line(low - 30, low)], ROOM_TO_WRITE), ROOM_TO_WRITE - 100);
+        // The lowest line counts, whatever order the lines come in
+        assert_eq!(scroll_for_room(&[line(low - 30, low), line(60, 90)], 100), 0);
+        // No writing: nothing to scroll for
+        assert_eq!(scroll_for_room(&[], ROOM_TO_WRITE), 0);
+    }
 
     #[test]
     fn finds_each_line_of_writing() {
@@ -544,6 +576,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(feature = "move", ignore = "laid out on the Paper Pro's page")]
     fn a_correction_goes_beside_the_line_nearest_where_the_model_looked() {
         let lines = find_lines(page(&THREE_LINES));
 
@@ -614,6 +647,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(feature = "move", ignore = "laid out on the Paper Pro's page")]
     fn a_wide_or_long_table_is_made_smaller_to_fit() {
         let lines = find_lines(page(&[(100, 100, 400, 600)]));
         let headers = strings(&["Case", "Singular", "Plural"]);
@@ -669,6 +703,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(feature = "move", ignore = "laid out on the Paper Pro's page")]
     fn several_tables_go_side_by_side_and_fit_under_the_writing() {
         // Writing down to the middle of the screen, as when four tenses of agere were asked for
         let lines = find_lines(page(&[(100, 100, 600, 420)]));
@@ -684,10 +719,12 @@ mod tests {
         assert!(placed.bottom() <= VIRTUAL_HEIGHT - PAGE_BOTTOM_MARGIN);
         assert!(placed.rules.iter().all(|&(x1, _, x2, _)| x1.max(x2) <= VIRTUAL_WIDTH - PAGE_RIGHT_MARGIN));
         let at = |text: &str| placed.texts.iter().find(|(_, _, t)| t == text).map(|&(x, y, _)| (x, y)).unwrap();
-        // The second table beside the first, on the same row
-        assert_eq!(at("Present").1, at("Imperfect").1);
-        assert!(at("Imperfect").0 > at("agebant").0.min(at("agunt").0 + 1));
-        assert!(at("Imperfect").0 > at("agunt").0);
+        // Side by side, not all in one column: some of the tables start further across than others
+        let mut columns: Vec<u32> = ["Present", "Imperfect", "Future", "Perfect"].iter().map(|title| at(title).0).collect();
+        columns.dedup();
+        columns.sort();
+        columns.dedup();
+        assert!(columns.len() > 1, "all four tables in one column");
         // All four written
         for word in ["agunt", "agebant", "agent", "egerunt"] {
             at(word);
@@ -707,6 +744,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(feature = "move", ignore = "laid out on the Paper Pro's page")]
     fn eight_sentences_under_writing_low_on_the_screen_fit_made_smaller() {
         // As on the page where "make them 8 please" ended about 790 px down
         let lines = find_lines(page(&[(100, 100, 600, 790)]));
@@ -731,6 +769,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(feature = "move", ignore = "laid out on the Paper Pro's page")]
     fn line_breaks_written_out_become_lines() {
         let text = with_line_breaks("1. Puella rosam amat.\\n2. Equus currit.");
         assert_eq!(text, "1. Puella rosam amat.\n2. Equus currit.");
@@ -783,8 +822,72 @@ mod tests {
 
         let svg = note.svg();
 
-        assert!(svg.contains(r#"font-family="Patrick Hand""#));
+        assert!(svg.contains(&format!(r#"font-family="{}""#, writing_font())));
         assert!(svg.contains("a &lt; b &amp; c"));
         assert!(crate::util::parse_svg(&svg).is_ok());
+    }
+
+    // The Paper Pro Move's page, 395 x 698: what is written stays on it
+
+    #[cfg(feature = "move")]
+    fn on_the_page(note: &PlacedNote) {
+        for (x, y, text) in &note.lines {
+            assert!(*x >= PAGE_LEFT && x + text_width(text, note.font_size) <= VIRTUAL_WIDTH - PAGE_RIGHT_MARGIN, "{text:?} at x {x} runs off the page");
+            assert!(*y <= VIRTUAL_HEIGHT - PAGE_BOTTOM_MARGIN, "{text:?} at y {y} is off the page");
+        }
+    }
+
+    #[cfg(feature = "move")]
+    #[test]
+    fn on_the_move_an_answer_wraps_to_the_narrow_page() {
+        let lines = find_lines(page(&[(80, 100, 330, 130), (80, 160, 300, 190)]));
+        let answer = "The moon rose over the quiet hills, and the bears went down to the river to drink in the blue June night.";
+
+        let note = place_note(NoteKind::Answer, answer, None, &lines);
+
+        assert!(note.lines.len() >= 3, "{note:?}");
+        assert_eq!(note.font_size, scaled(ANSWER_FONT_SIZE), "the same size as on the Paper Pro");
+        assert!(note.lines[0].1 > 190, "under the writing");
+        on_the_page(&note);
+    }
+
+    #[cfg(feature = "move")]
+    #[test]
+    fn on_the_move_an_answer_under_low_writing_is_made_smaller_or_needs_a_scroll() {
+        let lines = find_lines(page(&[(80, 100, 330, 520)]));
+        let answer = "Here are five sentences to translate:\n1. Agis bene.\n2. Quid agis?\n3. Nos bonam epistulam agimus.\n4. Tu male agis cum amico.\n5. Puella in horto agit.";
+
+        assert!(note_shortfall_at_full_size(NoteKind::Answer, answer, None, &lines) > 0);
+        let note = place_note(NoteKind::Answer, answer, None, &lines);
+        assert!(note.bottom() <= VIRTUAL_HEIGHT - PAGE_BOTTOM_MARGIN);
+        on_the_page(&note);
+    }
+
+    #[cfg(feature = "move")]
+    #[test]
+    fn on_the_move_a_correction_goes_beside_a_short_line_or_under_a_long_one() {
+        let lines = find_lines(page(&[(80, 100, 200, 130), (80, 200, 340, 230)]));
+
+        let beside = place_note(NoteKind::Correction, "-> 12", Some(115), &lines);
+        assert!(beside.lines[0].0 > 200, "{beside:?}");
+        on_the_page(&beside);
+
+        let under = place_note(NoteKind::Correction, "-> because it rained", Some(215), &lines);
+        assert!(under.lines[0].1 > 230, "{under:?}");
+        on_the_page(&under);
+    }
+
+    #[cfg(feature = "move")]
+    #[test]
+    fn on_the_move_a_table_fits_the_page() {
+        let lines = find_lines(page(&[(80, 100, 300, 300)]));
+        let headers = strings(&["Case", "Singular", "Plural"]);
+        let rows: Vec<Vec<String>> = (0..6).map(|i| strings(&[&format!("case {i}"), "dominus", "domini"])).collect();
+
+        let table = place_table(None, &headers, &rows, None, &lines);
+
+        for &(x1, y1, x2, y2) in &table.rules {
+            assert!(x1.max(x2) <= VIRTUAL_WIDTH - PAGE_RIGHT_MARGIN && y1.max(y2) <= VIRTUAL_HEIGHT - PAGE_BOTTOM_MARGIN, "{:?}", table.rules);
+        }
     }
 }

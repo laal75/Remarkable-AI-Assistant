@@ -370,8 +370,62 @@ pub fn dice_rolled(rolls: Vec<String>) {
     DICE_ROLLED.lock().unwrap().extend(rolls);
 }
 
+/// What the model is told after dice were rolled, to say what they mean
+fn dice_rolled_note(rolled: &[String]) -> String {
+    format!(
+        "\n\nDICE ROLLED - these were just rolled for real and are written on the page already: {}. Do not roll them again. The results decide, exactly: a MISS does no damage, a FAILURE fails; never tell of a hit, damage or an attack that was not rolled. Now, as the game master, say briefly what happens because of them, with the tool that fits: write_note; update_character if a character in CHARACTERS was hurt, healed, or won something (it keeps their hit points and sheet up to date); crime with action \"commit\" if they were committing a crime (witnessed or not, as the roll says, with what they took in stolen_items); update_standing if someone's view of them changed. If these were a persuasion or a trial, its result is done already: just say how the person or the court takes it. Never ask the player to roll, or whether you should. Keep to initiative order: whoever rolled higher acts first. Say what has happened so far with write_note (or update_character for damage taken), and if the enemies act now (their turn, or their answer to an attack), roll their attacks with roll_dice against the character in the same reply - you will be told the results once more, to say what happens. Or call stay_quiet if the writer only wanted the numbers.",
+        rolled.join("; ")
+    )
+}
+
 fn take_dice_rolled() -> Vec<String> {
     std::mem::take(&mut *DICE_ROLLED.lock().unwrap())
+}
+
+/// The rolls each character has made in the reply being worked on: (name, what), what being
+/// the kind of roll and the skill or spell it was for
+static CHARACTER_ROLLS: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
+
+/// A character makes a roll: how many of the same they made already in this reply (then counted)
+pub fn character_rolls(name: &str, what: &str) -> usize {
+    let mut rolls = CHARACTER_ROLLS.lock().unwrap();
+    let key = (name.to_lowercase(), what.to_lowercase());
+    let before = rolls.iter().filter(|made| **made == key).count();
+    rolls.push(key);
+    before
+}
+
+/// A roll counted that was not made after all
+pub fn character_roll_not_made(name: &str, what: &str) {
+    let mut rolls = CHARACTER_ROLLS.lock().unwrap();
+    let key = (name.to_lowercase(), what.to_lowercase());
+    if let Some(index) = rolls.iter().rposition(|made| *made == key) {
+        rolls.remove(index);
+    }
+}
+
+/// Rules looked up for the reply being worked on (the look_up tool), to answer with
+static LOOKED_UP: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// Rules were looked up: the model is asked once more, with them
+pub fn looked_up(text: String) {
+    LOOKED_UP.lock().unwrap().push(text);
+}
+
+fn take_looked_up() -> Vec<String> {
+    std::mem::take(&mut *LOOKED_UP.lock().unwrap())
+}
+
+/// What the notes written for the reply being worked on were about: the writer's own words
+static NOTES_ABOUT: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// A note was written (write_note), about this of the writer's
+pub fn note_written(about: &str) {
+    NOTES_ABOUT.lock().unwrap().push(about.to_string());
+}
+
+fn take_notes_about() -> Vec<String> {
+    std::mem::take(&mut *NOTES_ABOUT.lock().unwrap())
 }
 
 /// The model has chosen to stay quiet (the stay_quiet tool)
@@ -463,7 +517,7 @@ async fn illustrate(
     if let Some(place) = crate::memory::current_place() {
         let pictures = crate::memory::MemoryStore::new(&config.memory_dir).pictures(&place);
         info!("Telling the illustrator of {} map(s) and portrait(s) drawn in this notebook", pictures.len());
-        prompt.push_str(&crate::memory::pictures_for_prompt(&pictures));
+        prompt.push_str(&crate::memory::pictures_for_prompt(&place, &pictures));
     }
     prompt.push_str(&crate::marking::rows_for_prompt(rows));
     if let Some(note) = drawing_note {
@@ -603,38 +657,74 @@ pub async fn processing_task(
             place.notebook_name,
             memories.len()
         );
+        if let Some(campaign) = &place.campaign {
+            let documents = crate::memory::campaign_documents(std::path::Path::new(crate::memory::XOCHITL_DIR), campaign);
+            info!("In the campaign \"{}\" ({}): {} documents", campaign.name, campaign.path, documents.len());
+            prompt.push_str(&format!(
+                "\n\nCAMPAIGN - this notebook, \"{}\", is part of the campaign in the folder \"{}\" ({}). Everything in that folder is one game: the story so far (MEMORY), the CHARACTERS, the character sheet, maps and portraits are shared by all its notebooks, wherever they were written. The documents in it: {}.",
+                place.notebook_name,
+                campaign.name,
+                campaign.path,
+                documents.iter().map(|name| format!("\"{name}\"")).collect::<Vec<_>>().join(", ")
+            ));
+        }
         prompt.push_str(&crate::memory::memories_for_prompt(place, scope, &memories));
 
-        // Characters made in this notebook, and its character sheet page, from any page; in a
-        // game (D&D mode), those of every notebook, and the last sheet kept from any
-        let playing = config.prompt.contains("notebook_dm");
-        let mut characters = store.characters(place);
-        if playing {
-            for kept in store.every_character() {
-                if let Ok(character) = serde_json::from_value::<crate::tabletop::Character>(kept) {
-                    if !characters.iter().any(|known| known.about.eq_ignore_ascii_case(&character.request.name)) {
-                        characters.push(crate::memory::Memory {
-                            at: 0,
-                            page_id: String::new(),
-                            page_number: 0,
-                            kind: crate::memory::CHARACTER.to_string(),
-                            about: character.request.name.clone(),
-                            wrote: character.summary(),
-                        });
-                    }
-                }
-            }
-        }
+        // Characters made in this notebook (or campaign), and its character sheet page, from any page
+        let characters = store.characters(place);
         if !characters.is_empty() {
             info!("Reminding the model of {} character(s)", characters.len());
-            prompt.push_str(&crate::memory::characters_for_prompt(&characters));
+            prompt.push_str(&crate::memory::characters_for_prompt(place, &characters));
         }
-        let own_sheet = store.sheet_path(&place.notebook_id);
-        let sheet = if own_sheet.exists() || !playing { own_sheet } else { store.latest_sheet_path() };
-        if let Ok(png) = std::fs::read(&sheet) {
+        let clock = store.clock(&place.owner);
+        let calendar = store.calendar(&place.owner);
+        prompt.push_str(&format!(
+            "\n\nGAME TIME - it is {} in the game world; {} Time moves on only when you say so (update_character's rests, or pass_time).",
+            clock.text(),
+            calendar.for_prompt(&clock)
+        ));
+        if config.prompt.contains("notebook_dm") {
+            prompt.push_str(&format!("\n\nTOWNS AND TRAVEL - {}", store.travel(&place.owner).for_prompt()));
+            prompt.push_str(&format!("\n\nMONSTERS - the rules' statistics for common creatures (use them; for others, choose fitting ones):\n{}", crate::rolls::monsters_for_prompt()));
+        }
+        let house_rules = store.house_rules(&place.owner).for_prompt();
+        if !house_rules.is_empty() {
+            prompt.push_str(&format!("\n\nHOUSE RULES - {house_rules}"));
+        }
+        let standing = store.standing(&place.owner);
+        prompt.push_str(&format!("\n\nSTANDING - how the world regards the party, and the people they have met (attitude 0-100):\n{}", standing.for_prompt(clock.day)));
+        let bank = store.bank(&place.owner).for_prompt();
+        if !bank.is_empty() {
+            prompt.push_str(&format!("\n\nMONEY AND PROPERTY - banks, loans and what the party owns:\n{bank}"));
+        }
+        let shops = store.shops_today(&place.owner);
+        if !shops.is_empty() {
+            info!("Reminding the model of {} shop(s)", shops.len());
+            prompt.push_str("\n\nSHOPS - the shops and traders met so far, how they stand with the party, and their stock at today's prices (sales included):\n");
+            for shop in &shops {
+                prompt.push_str(&format!("- {}\n", shop.for_prompt()));
+            }
+        }
+        // On the character sheet's own page: the sheet as it is now, sharp, to read its numbers
+        let on_sheet_page = std::fs::read_to_string(store.sheet_info_path(&place.owner))
+            .ok()
+            .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+            .is_some_and(|info| info["page_id"].as_str() == Some(place.page_id.as_str()));
+        let sharp_here = (on_sheet_page && !config.is_test_mode() && config.input_png.is_none())
+            .then(|| {
+                let mut screenshot = Screenshot::new().ok()?;
+                screenshot.take_screenshot().ok()?;
+                crate::official_sheet::sharp_sheet(&screenshot, 1600)
+            })
+            .flatten();
+        if let Some(png) = sharp_here {
+            info!("On the character sheet's page: showing the model the sheet sharp");
+            sheet_image = Some(BASE64_STANDARD.encode(png));
+            prompt.push_str("\n\nCHARACTER SHEET - this page is the character sheet; the second image is it again, just the sheet, at the screen's full sharpness. Read the numbers and words in its boxes from that image (the first is too small to read them surely). Never write about the second image as a page.");
+        } else if let Ok(png) = std::fs::read(store.sheet_path(&place.owner)) {
             info!("Showing the model this notebook's character sheet page too");
             sheet_image = Some(BASE64_STANDARD.encode(png));
-            prompt.push_str("\n\nCHARACTER SHEET - the second image is the writer's character sheet, saved from a page of this notebook or another (perhaps not this page). It is not the page you are working on: never write about it or mark it; use it for their character's stats, modifiers, hit points, armour class and gear.");
+            prompt.push_str("\n\nCHARACTER SHEET - the second image is the writer's character sheet, saved from a page of this notebook or campaign (perhaps not this page). It is not the page you are working on: never write about it or mark it; use it for their character's stats, modifiers, hit points, armour class and gear.");
         }
     }
     crate::memory::set_current_place(place);
@@ -683,6 +773,9 @@ pub async fn processing_task(
     engine_guard.offer_only(crate::embedded_assets::prompt_tools(&prompt_general_raw).ok());
     STAYED_QUIET.store(false, std::sync::atomic::Ordering::SeqCst);
     take_dice_rolled();
+    take_notes_about();
+    take_looked_up();
+    CHARACTER_ROLLS.lock().unwrap().clear();
     let mut execution_result = if drawing_note.is_some() {
         info!("Processing task: asked for a drawing; leaving it to the illustrator");
         Ok(())
@@ -695,19 +788,53 @@ pub async fn processing_task(
     // reply, if the model stayed quiet all the same
     let rolled = take_dice_rolled();
     let stayed_quiet = STAYED_QUIET.swap(false, std::sync::atomic::Ordering::SeqCst);
+    // In a game: the player did something chance decides (an attack, sneaking), and the reply
+    // rolled nothing for it, so what happened is still untold
+    let notes_about = take_notes_about();
+    let playing = config.prompt.contains("notebook_dm");
+    let unrolled_action = if playing && rolled.is_empty() && !stayed_quiet {
+        notes_about.iter().find(|about| crate::rolls::acts_with_chance(about)).cloned()
+    } else {
+        None
+    };
+    // An out-of-character question with the story going on, answered in one note: the story
+    // part (or the question) left out
+    let half_answered = if playing && rolled.is_empty() && !stayed_quiet && unrolled_action.is_none() && notes_about.len() == 1 {
+        notes_about.first().filter(|about| crate::rolls::asks_and_plays(about)).cloned()
+    } else {
+        None
+    };
+    let looked = take_looked_up();
+    let looked_note = if looked.is_empty() {
+        String::new()
+    } else {
+        format!("\n\nRULES LOOKED UP - as the rules have them (keep to them exactly):\n{}", looked.join("\n\n"))
+    };
     let follow_up = if !rolled.is_empty() {
         info!("Processing task: dice were rolled; asking the model what happens");
-        Some(format!(
-            "\n\nDICE ROLLED - these were just rolled for real and are written on the page already: {}. Do not roll them again. Now, as the game master, say briefly what happens because of them (with write_note), or call stay_quiet if the writer only wanted the numbers.",
-            rolled.join("; ")
-        ))
+        Some(format!("{looked_note}{}", dice_rolled_note(&rolled)))
+    } else if !looked.is_empty() {
+        info!("Processing task: rules were looked up; asking the model again, with them");
+        Some(format!("{looked_note}\n\nNow, with these rules, do what the writer asked: roll what chance decides with roll_dice, write your answer with write_note, change characters with update_character. Do not look them up again."))
     } else if summoned && stayed_quiet && button_note.is_none() {
         info!("Processing task: the model stayed quiet when asked for a reply; asking again");
         Some("\n\nYOU STAYED QUIET, but the writer asked you for a reply. You must not stay quiet this time. Whatever they last asked for, do it now, in full, even if you think you did it before: they would not ask again if it had come out right.".to_string())
+    } else if let Some(writing) = half_answered {
+        let (question, story) = crate::rolls::out_of_character(&writing);
+        info!("Processing task: an out-of-character question and the story, answered in one note; asking for the other");
+        Some(format!(
+            "\n\nANSWER BOTH - the player wrote an out-of-character question (\"{question}\") and, outside it, what their character does (\"{story}\"), and your reply was one note. What you wrote is on the page already: do not write it again. If it answered the question, now carry on the story from \"{story}\" with write_note (rolling with roll_dice if chance decides it); if it told the story, now answer the question in a short write_note beginning \"OOC:\". If you truly did both already, call stay_quiet."
+        ))
+    } else if let Some(action) = unrolled_action {
+        info!("Processing task: the player acted, and nothing was rolled; asking the model to roll for it");
+        Some(format!(
+            "\n\nNOT ROLLED YET - the player wrote \"{action}\": in the game they did something chance decides, and your reply rolled nothing for it, so what happened is still untold. What you wrote is on the page already: do not write it again. Roll for it now with roll_dice (you roll every die, the player's too; an attack rolls its damage with it), and you will be told the results, to say what happens. If their character is at 0 hit points (UNCONSCIOUS in CHARACTERS) they cannot do it: roll their death saving throw instead (kind death_save). If it truly needs no roll, call stay_quiet."
+        ))
     } else {
         None
     };
     let mut quiet_in_the_end = stayed_quiet;
+    'follow: {
     if let (Some(follow_up), true, false) = (follow_up, execution_result.is_ok(), cancellation.should_cancel_main()) {
         engine_guard.clear_content();
         engine_guard.add_image_content(&base64_image);
@@ -720,9 +847,37 @@ pub async fn processing_task(
             let _ = progress_tx_clone.send(ProgressState::LlmState(status));
         }) as Box<dyn FnMut(ModelExecutionStatus) + Send>);
         execution_result = engine_guard.execute(&cancellation, status_callback).await;
-        // Dice rolled again in the follow-up are only written down
-        take_dice_rolled();
         quiet_in_the_end = STAYED_QUIET.swap(false, std::sync::atomic::Ordering::SeqCst);
+        // Dice rolled in the follow-up (the enemies' turn, damage): what they mean, once or twice
+        // more; after that they are only written down
+        // Dice rolled in that follow-up (the enemies' answer): said once more, with no more dice
+        // this turn, so that the fight goes a step at a time and is always told
+        {
+            let rolled = take_dice_rolled();
+            if rolled.is_empty() || execution_result.is_err() || cancellation.should_cancel_main() {
+                break 'follow;
+            }
+            info!("Processing task: more dice were rolled; asking the model what happens, with no more rolls");
+            let last = "\n\nNo more rolls this turn (you cannot roll now): say what happened in this exchange - every roll above, in initiative order, exactly as the results say - with write_note (or update_character for the damage the character took), and ask the player what they do next. Nothing that was not rolled has happened: an enemy whose attack was not rolled has not hit; say it is about to strike.";
+            let tools: Option<Vec<String>> = crate::embedded_assets::prompt_tools(&prompt_general_raw).ok().map(|tools| tools.into_iter().filter(|tool| tool != "roll_dice").collect());
+            engine_guard.offer_only(tools);
+            engine_guard.clear_content();
+            let (image, _) = look_at_page(&config, false)?;
+            engine_guard.add_image_content(&image);
+            engine_guard.add_text_content(&format!("{prompt}{}{last}", dice_rolled_note(&rolled)));
+            if let Some(sheet) = &sheet_image {
+                engine_guard.add_image_content(sheet);
+            }
+            let progress_tx_clone = progress_tx.clone();
+            let status_callback = Some(Box::new(move |status: ModelExecutionStatus| {
+                let _ = progress_tx_clone.send(ProgressState::LlmState(status));
+            }) as Box<dyn FnMut(ModelExecutionStatus) + Send>);
+            execution_result = engine_guard.execute(&cancellation, status_callback).await;
+            quiet_in_the_end = STAYED_QUIET.swap(false, std::sync::atomic::Ordering::SeqCst);
+            engine_guard.offer_only(crate::embedded_assets::prompt_tools(&prompt_general_raw).ok());
+        }
+        take_dice_rolled();
+    }
     }
 
     // The illustrator's turn, in a game: a fresh look at the page, the reply on it now, to draw a

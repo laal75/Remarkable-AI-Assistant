@@ -1,0 +1,14 @@
+{
+  "name": "house_rules",
+  "description": "The players change the campaign's house rules. hit_point_multiplier: the characters get that many times the rules' hit points (10 makes 10 hit points 100; 1 puts them back as the rules have them). Every character in CHARACTERS is changed at once, with the hit points they have now kept in proportion, and their character sheet rewritten. Damage, healing and the monsters' hit points stay as the rules have them.",
+  "internal_command": "house_rules",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "hit_point_multiplier": {"type": "integer", "description": "How many times the rules' hit points the characters have, 1 to 20"},
+      "text": {"type": "string", "description": "What to write on the page: the house rule now, a sentence. May be empty."},
+      "near_y": {"type": "integer", "description": "How far down the 1024 px tall page the writing it is about is, in px"}
+    },
+    "required": ["hit_point_multiplier"]
+  }
+}

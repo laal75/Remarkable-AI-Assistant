@@ -1,6 +1,6 @@
 {
   "name": "mark_work",
-  "description": "Mark the writer's answers to exercises (translations, sums, questions they answered): a tick is written beside each right answer and your short fix beside each wrong one, in the margin. Give one mark for every answer, in order from top to bottom.",
+  "description": "Mark the writer's answers to exercises (translations, sums, questions they answered): a tick is written beside each right answer and your short fix beside each wrong one, in the margin. Give one mark for every answer, in order from top to bottom. If the request also asks for more items to do, give them in \"more\": they are written under the writing. Room is then left under it all for the writer's next answers.",
   "internal_command": "mark_work",
   "parameters": {
     "type": "object",
@@ -43,6 +43,10 @@
             "fix"
           ]
         }
+      },
+      "more": {
+        "type": "string",
+        "description": "Only when the request also asks for more (e.g. \"mark these and give me 5 more\", \"check them, then the next exercise\"): the new items, written under the writing after the marks, as a numbered list with one item per line (a line break, \\n, between items; at most 10). Without the answers unless asked. Leave it out otherwise."
       }
     },
     "required": [

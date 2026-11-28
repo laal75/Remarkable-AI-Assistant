@@ -1254,6 +1254,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(feature = "move", ignore = "laid out on the Paper Pro's page")]
     fn a_slanting_stroke_beside_an_earlier_one_has_nothing_to_watch() {
         let stroke = |points: [Point; 2]| Stroke {
             points: points.to_vec(),
@@ -1275,6 +1276,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(feature = "move", ignore = "laid out on the Paper Pro's page")]
     fn a_stroke_over_earlier_ink_has_nothing_to_watch() {
         let stroke = |points: [Point; 2]| Stroke {
             points: points.to_vec(),

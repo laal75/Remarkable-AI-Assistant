@@ -11,9 +11,23 @@ What it adds to ghostwriter:
 - **D&D game master mode**:
   - **Dice** – real rolls, made on the tablet, never guessed by the model.
   - **Characters** – characters made with rolled stats, and the official 5e character sheet filled in.
+  - **A character sheet on any page** – ask the game master to use an empty page as your character sheet, and it draws one there (ruled boxes for everything on a 5e sheet). Write in what you want yourself (a name, a class, some scores), then ask it to fill in the rest: it fills only the empty boxes and works the rest out from what you wrote.
+  - **The character in play** – hits, healing, rests, XP, money and gear are kept up to date as the story goes (the sums done and dice rolled for real), and the character sheet's boxes that change are rubbed out and rewritten: at once if the sheet is open, or else when you next open it.
+  - **Levelling up** – when a character has the XP (or the story gives a level), the game master tells you what the level brings and asks your choices (ability increases or a feat, subclass, rolled or average hit points), then works everything out again and updates the sheet.
+  - **Shops** – each shop or trader keeps its stock, its seller, and how it stands with the party: reputation (what the seller has heard of your deeds) and liking (how you have treated them: haggling with a Persuasion roll, kindness, rudeness), each -5 to +5 and worth 5% a point, from half price to half as much again. Things can go on sale. Base prices are the 5th edition rules' (quantities counted: "10 days" of rations, "Dagger x2", arrows by the 20); buying and selling pay and give change.
+  - **Game time and restocking** – each campaign has a clock (day and hour) that moves on with rests and when the story skips ahead (travel, waiting). Shops restock on their own day (a market daily, a smithy weekly, rare goods monthly): things they had only a few of come back and the seller's money for buying is topped up. Ask a seller when new stock comes and they answer from it.
+  - **Standing in the world** (ideas from open-world role-playing games, adapted to 5e) – the party's standing with social groups (commoners, merchants, nobility, scholars, the underworld), towns and factions (with ranks, allies and rivals), fame and infamy, and what is known of them, make each person's attitude (0-100): hostile people won't talk or trade, friendly ones share rumours and work. Talking someone round (admire, boast, threaten, joke, deceive, bribe) is rolled for real, with advantage in a group's own way of talking, and each person likes one way and hates another.
+  - **Crime and the law** – bounties per town when a crime is seen, stolen goods only fences buy, and fines, jail time on the game clock, or a trial rolled for real.
+  - **Shops in the world** – each shop's kind (it buys only its own goods), quality, town prices, guild discounts, opening hours, festival sales, worn gear sold for less, repairs that take days, and investing in a shop.
+  - **The rules' tables** – every spell, monster, class level, feature, condition and item of the SRD 5.1. Spells are cast through the dice: their attack or saving throw, their dice and damage type, and the caster's spell slot spent. Each character's spell slots are kept, and only the class features their level gives. The game master can look up any of it by name.
+  - **Money and the calendar** – banks in each town, letters of credit, loans that fall due (unpaid, they become a bounty), houses and ships to buy, and a calendar of festivals.
+  - **Rolls by the rules** – the game master rolls every die, yours too. Modifiers come from the character sheet, or from monster statistics for common creatures. Advantage and disadvantage are applied, including heavy armour's disadvantage on Stealth. Attacks are rolled against armour class, and hiding against the watchers' passive Perception. A natural 20 is a critical hit with doubled damage dice; a natural 1 is a miss. Initiative comes first, then the fight goes in that order.
+  - **Campaigns** – a folder in the library is a campaign: every notebook in it shares the story so far, the characters, the character sheet, maps and portraits (an official sheet PDF in the folder too), and the game master is told which campaign and folder it is in. Each campaign's memory is a folder of its own, `memory/campaigns/<folder id>/`. A notebook at the top of the library keeps its own.
   - **A second "illustrator" pass after each reply** – draws a battle or room map, or a portrait of a new character. Battle maps move their tokens as the fight goes on, and portraits keep a character looking the same, with IP-Adapter.
   - **The companion PDF** – maps and portraits go, in full colour, into a companion PDF ("<notebook> - Maps and Portraits") beside the notebook, through the reMarkable cloud.
 - **Local refresh** – after each piece of text is written, only that part of the screen is refreshed.
+- **Task manager** – a "Task manager" entry in the library sidebar, under AppLoad's, shows CPU, memory, storage, battery and temperatures, and the busiest programs, with a button to end one (`xovi/system-monitor.qmd` and `xovi/systop`).
+- **Paper Pro Move** – the same, built for the Move's smaller screen with `move/build.sh` and installed with `move/install.sh`; see [move/README.md](move/README.md). Not yet tried on a real Move.
 
 ## Layout on the PC
 
@@ -476,3 +490,9 @@ stateDiagram-v2
     OutputKeyboardText --> [*]
 ```
 
+
+## Credits
+
+This work includes material taken from the System Reference Document 5.1 ("SRD 5.1") by Wizards of the Coast LLC, available at https://dnd.wizards.com/resources/systems-reference-document. The SRD 5.1 is licensed under the Creative Commons Attribution 4.0 International License (CC-BY-4.0): https://creativecommons.org/licenses/by/4.0/. That material is the spells, monsters, classes, features, conditions, equipment, magic items and rules in `prompts/srd_*.json` and `prompts/monsters_srd.json`.
+
+The SRD tables were made from the 5e-database project (https://github.com/5e-bits/5e-database, MIT License, Copyright (c) 2018-2020 Adrian Padua, Christopher Ward) with `tools/srd_tables.py`.

@@ -333,7 +333,8 @@ impl Pen {
                 rightwards = !rightwards;
             }
             self.eraser_up()?;
-            sleep(Duration::from_millis(20));
+            // A moment before the next: the tablet can miss an eraser put down again at once
+            sleep(Duration::from_millis(150));
         }
         Ok(())
     }
@@ -990,6 +991,20 @@ impl Pen {
     }
 
     /// Draw strokes planned in virtual page coordinates, at a steady pace.
+    /// Draw a planned drawing slowly, unwatched: for a page zoomed in, where the tablet draws
+    /// more slowly, and drops strokes sent at its usual pace
+    pub fn draw_slowly(&mut self, drawing: &Drawing) -> Result<()> {
+        let Drawing::Strokes { layers, pen } = drawing else {
+            return self.draw(drawing, false).map(|_| ());
+        };
+        let strokes: Vec<Stroke> = layers.iter().flat_map(|(_, strokes)| strokes.iter().cloned()).collect();
+        self.tail = pen.tail;
+        let timing = StrokeTiming { after_down: Duration::from_micros(1000), after_up: Duration::from_micros(1000), pause: Duration::from_micros(1000), points_per_pause: 100 };
+        let drawn = self.draw_strokes(&strokes, &timing);
+        self.tail = 0.0;
+        drawn
+    }
+
     pub fn draw_strokes(&mut self, strokes: &[Stroke], timing: &StrokeTiming) -> Result<()> {
         for stroke in strokes {
             self.draw_stroke(stroke, timing)?;
@@ -1027,7 +1042,7 @@ impl Pen {
     /// and draws lines from ghostwriter's strokes to the Marker's tip. Between strokes,
     /// with ghostwriter's own pen lifted, the device only says a pen or eraser is in range
     /// when it is the Marker.
-    fn writers_pen_is_near(&self) -> bool {
+    pub fn writers_pen_is_near(&self) -> bool {
         self.device.as_ref().is_some_and(|device| {
             device
                 .get_key_state()
@@ -1114,6 +1129,8 @@ mod tests {
         }
     }
 
+    // Numbers for the Paper Pro's page, 768 x 1024
+    #[cfg(not(feature = "move"))]
     #[test]
     fn paper_pro_maps_the_page_straight_onto_the_digitizer() {
         let pen = pen(DeviceModel::RemarkablePaperPro);
@@ -1123,6 +1140,8 @@ mod tests {
         assert_eq!(pen.virtual_to_input((768, 1024)), (11262, 15297));
     }
 
+    // Numbers for the Paper Pro's page, 768 x 1024
+    #[cfg(not(feature = "move"))]
     #[test]
     fn rm2_digitizer_is_rotated() {
         let pen = pen(DeviceModel::Remarkable2);
@@ -1131,6 +1150,14 @@ mod tests {
         assert_eq!(pen.virtual_to_input((768, 0)), (20966, 15725));
         assert_eq!(pen.virtual_to_input((0, 1024)), (0, 0));
         assert_eq!(pen.virtual_to_input((384, 512)), (10483, 7862));
+    }
+
+    #[cfg(feature = "move")]
+    #[test]
+    fn paper_pro_move_maps_its_page_onto_the_whole_digitizer() {
+        let pen = pen(DeviceModel::RemarkablePaperProMove);
+        assert_eq!(pen.virtual_to_input((0, 0)), (0, 0));
+        assert_eq!(pen.virtual_to_input((VIRTUAL_WIDTH as i32, VIRTUAL_HEIGHT as i32)), (6760, 11960));
     }
 
     #[test]

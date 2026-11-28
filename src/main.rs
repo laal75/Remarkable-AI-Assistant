@@ -210,6 +210,11 @@ pub struct Args {
     #[serde(skip)]
     save_config: bool,
 
+    /// The open notebook's mode: give it one (both, answers, corrections, dnd), or "show" it; then exit
+    #[arg(long)]
+    #[serde(skip)]
+    notebook_mode: Option<String>,
+
     /// Start web server for configuration UI
     #[arg(long)]
     #[serde(skip)]
@@ -269,6 +274,29 @@ async fn main() -> Result<()> {
         config.save()?;
         println!("Configuration saved to {:?}", Config::config_path()?);
         return Ok(());
+    }
+
+    // For the AI panel (gwctl mode): the open notebook's own mode, set or shown
+    if let Some(mode) = &args.notebook_mode {
+        let open = ghostwriter::memory::open_notebook_id(std::path::Path::new(ghostwriter::memory::XOCHITL_DIR));
+        if mode != "show" {
+            ghostwriter::notebook_mode::set(&config.memory_dir, open.as_ref().map_err(|e| anyhow::anyhow!("{e}"))?, mode)?;
+        }
+        let shown = open.map(|notebook| ghostwriter::notebook_mode::of(&config.memory_dir, &notebook)).unwrap_or_else(|_| ghostwriter::notebook_mode::DEFAULT_MODE.to_string());
+        println!("{shown}");
+        return Ok(());
+    }
+
+    // The page is laid out for the tablet it was built for: the Paper Pro Move's is smaller
+    let device = DeviceModel::detect();
+    let built_for_move = cfg!(feature = "move");
+    if device != DeviceModel::Unknown && (device == DeviceModel::RemarkablePaperProMove) != built_for_move {
+        anyhow::bail!(
+            "This ghostwriter was built for {}, but this tablet is a {}: use the build for this tablet ({})",
+            if built_for_move { "the Paper Pro Move" } else { "the Paper Pro" },
+            device.name(),
+            if device == DeviceModel::RemarkablePaperProMove { "cargo build --release --features move" } else { "cargo build --release" }
+        );
     }
 
     setup_uinput()?;
@@ -351,6 +379,20 @@ struct SvgDrawing {
     pen: DrawingPen,
     /// Whether to select that pen first, or trust that it is selected already
     select_pen: bool,
+    /// The pen's line drawn this many times wider on the screen (the page zoomed in): planned for
+    lines_wider: f32,
+}
+
+impl SvgDrawing {
+    /// The pen, as it draws on the screen now
+    fn model(&self) -> ghostwriter::stroke_plan::PenModel {
+        let model = self.pen.model();
+        if self.lines_wider > 1.0 {
+            ghostwriter::stroke_plan::PenModel { rows: ((model.rows as f32) * self.lines_wider).round() as usize, ..model }
+        } else {
+            model
+        }
+    }
 }
 
 /// Select a pen in the palette. Uses a fresh Touch instance to avoid deadlock with
@@ -390,14 +432,14 @@ fn draw_svg(svg_data: &str, keyboard: &Mutex<Keyboard>, pen: &Mutex<Pen>, how: &
         return Ok(());
     }
     if how.test_mode {
-        return lock!(pen).draw_svg(svg_data, how.pen.model());
+        return lock!(pen).draw_svg(svg_data, how.model());
     }
     let device_model = lock!(pen).device_model();
 
     // Taking the selected pen to be the right one is quickest, if its first stroke bears that out
     let mut drawing = None;
     if !how.select_pen {
-        let planned = Drawing::plan(svg_data, device_model, how.pen.model())?;
+        let planned = Drawing::plan(svg_data, device_model, how.model())?;
         if lock!(pen).draw(&planned, true)? {
             return Ok(());
         }
@@ -409,7 +451,7 @@ fn draw_svg(svg_data: &str, keyboard: &Mutex<Keyboard>, pen: &Mutex<Pen>, how: &
     let (selected, drawing) = std::thread::scope(|scope| {
         let planning = scope.spawn(|| match drawing {
             Some(planned) => Ok(planned),
-            None => Drawing::plan(svg_data, device_model, how.pen.model()),
+            None => Drawing::plan(svg_data, device_model, how.model()),
         });
         // The pen starts out black; if the drawing turns out to start in another ink, that is changed below
         let selected = select_pen(how.pen.setup(Ink::Black));
@@ -766,6 +808,7 @@ async fn run_ghostwriter_loop(
     let mut engine = create_engine(&engine_name, &engine_options)?;
 
     ghostwriter::note_layout::set_text_size(&config.text_size);
+    ghostwriter::util::set_writing_font(&config.font);
 
     // What ghostwriter is doing, for the pen pause trigger to tell its own strokes from the writer's
     let pen_activity = Arc::new(PenActivity::default());
@@ -847,6 +890,12 @@ async fn run_ghostwriter_loop(
     let whole_page = config.refresh_style.trim().eq_ignore_ascii_case("page");
     REFRESH_EACH_WRITE.store(shows_state && config.refresh_after_reply && !whole_page, std::sync::atomic::Ordering::Relaxed);
     REFRESH_WHOLE_PAGE.store(whole_page, std::sync::atomic::Ordering::Relaxed);
+    // In a game, the notebooks in a folder are one campaign, sharing one memory
+    if ghostwriter::notebook_mode::per_notebook(&config) {
+        info!("Each notebook keeps its own mode; answering and correcting where none was given. In D&D, notebooks in a folder share it as a campaign");
+    } else if config.prompt.contains("notebook_dm") {
+        info!("Game master: notebooks in a folder share it as a campaign (memory, characters, sheet, maps, portraits)");
+    }
     if shows_state {
         show_state(false, false);
     }
@@ -859,9 +908,11 @@ async fn run_ghostwriter_loop(
         tokio::select! {
             Some(trigger_event) = trigger_rx.recv() => {
                 info!("Main: trigger received ({:?}), starting processing", trigger_event);
+                // In the mode of the notebook open now
+                let config = ghostwriter::notebook_mode::config_for_open_notebook(&config);
                 // From the AI panel, and no model needed: done here. A page kept as the
                 // character sheet is then looked at, to be filled in if it is the empty official sheet.
-                if matches!(trigger_event, coordinator::TriggerEvent::Roll(_) | coordinator::TriggerEvent::SaveSheet) {
+                if matches!(&trigger_event, coordinator::TriggerEvent::Roll(_) | coordinator::TriggerEvent::SaveSheet) || matches!(&trigger_event, coordinator::TriggerEvent::Ask(what) if what == "progression" || what == "svg") {
                     pen_activity.begin();
                     if shows_state {
                         show_state(true, false);
@@ -889,6 +940,9 @@ async fn run_ghostwriter_loop(
                 if shows_state {
                     show_state(true, false);
                 }
+                // On the character sheet's page, with the character changed since: it is
+                // brought up to date first
+                panel_writer.catch_up_sheet();
 
                 // TODO: also spawn coordinator::cancel_monitor_task here, so a touch can
                 // interrupt processing (and stop it again once processing finishes)
@@ -1007,11 +1061,16 @@ fn register_tools(
 ) -> Result<()> {
     use serde_json::Value as json;
 
-    // Only the tools the prompt names are offered to the model
-    let mut offered = ghostwriter::embedded_assets::prompt_tools(&load_config(&config.prompt)?)?;
-    // And those of the illustrator, who looks at the page again after the reply
-    if let Some(illustrator) = ghostwriter::embedded_assets::illustrator_prompt(&config.prompt) {
-        for tool in ghostwriter::embedded_assets::prompt_tools(&load_config(&illustrator)?)? {
+    // Only the tools the prompt names are offered to the model: with a mode for each notebook,
+    // those any mode's prompt names (each task is offered only its own)
+    let mut offered: Vec<String> = Vec::new();
+    for prompt in ghostwriter::notebook_mode::all_prompts(config) {
+        let mut tools = ghostwriter::embedded_assets::prompt_tools(&load_config(&prompt)?)?;
+        // And those of the illustrator, who looks at the page again after the reply
+        if let Some(illustrator) = ghostwriter::embedded_assets::illustrator_prompt(&prompt) {
+            tools.extend(ghostwriter::embedded_assets::prompt_tools(&load_config(&illustrator)?)?);
+        }
+        for tool in tools {
             if !offered.contains(&tool) {
                 offered.push(tool);
             }
@@ -1035,7 +1094,10 @@ fn register_tools(
         register_draw_text(engine, keyboard.clone(), config)?;
     }
 
-    if ["write_note", "write_table", "mark_work", "roll_dice", "make_character", "fill_character_sheet", "draw_map", "draw_portrait"].iter().any(|tool| offers(tool)) {
+    if ["write_note", "write_table", "mark_work", "roll_dice", "make_character", "fill_character_sheet", "draw_character_sheet", "update_character", "level_up", "update_sheet", "show_shop", "update_shop", "pass_time", "update_standing", "persuade", "crime", "bank", "house_rules", "travel", "look_up", "draw_progression", "draw_map", "draw_portrait"]
+        .iter()
+        .any(|tool| offers(tool))
+    {
         let writer = NoteWriter::new(keyboard.clone(), pen.clone(), config, Arc::clone(&pen_activity))?;
         if offers("write_note") {
             register_write_note(engine, writer.clone())?;
@@ -1055,6 +1117,51 @@ fn register_tools(
         if offers("fill_character_sheet") {
             register_fill_character_sheet(engine, writer.clone())?;
         }
+        if offers("draw_character_sheet") {
+            register_draw_character_sheet(engine, writer.clone())?;
+        }
+        if offers("update_character") {
+            register_update_character(engine, writer.clone())?;
+        }
+        if offers("level_up") {
+            register_level_up(engine, writer.clone())?;
+        }
+        if offers("house_rules") {
+            register_house_rules(engine, writer.clone())?;
+        }
+        if offers("travel") {
+            register_travel(engine, writer.clone())?;
+        }
+        if offers("look_up") {
+            register_look_up(engine)?;
+        }
+        if offers("draw_progression") {
+            register_draw_progression(engine, writer.clone())?;
+        }
+        if offers("update_sheet") {
+            register_update_sheet(engine, writer.clone())?;
+        }
+        if offers("show_shop") {
+            register_show_shop(engine, writer.clone())?;
+        }
+        if offers("update_shop") {
+            register_update_shop(engine, writer.clone())?;
+        }
+        if offers("pass_time") {
+            register_pass_time(engine, writer.clone())?;
+        }
+        if offers("update_standing") {
+            register_update_standing(engine, writer.clone())?;
+        }
+        if offers("persuade") {
+            register_persuade(engine, writer.clone())?;
+        }
+        if offers("crime") {
+            register_crime(engine, writer.clone())?;
+        }
+        if offers("bank") {
+            register_bank(engine, writer.clone())?;
+        }
         if offers("draw_map") {
             register_draw_map(engine, writer.clone())?;
         }
@@ -1070,6 +1177,9 @@ fn register_tools(
 
     Ok(())
 }
+
+/// How big the sharp picture of a character sheet is, on its longer side, in pixels
+const SHARP_SHEET_SIZE: u32 = 1600;
 
 /// Where the AI panel's Ask now button (gwctl summon) asks for a reply
 const SUMMON_FILE: &str = "/tmp/ghostwriter-summon";
@@ -1115,7 +1225,7 @@ async fn summon_file_task(activity: Arc<PenActivity>, trigger_tx: tokio::sync::m
 }
 
 /// What the model is told when the writer has pressed the panel's character sheet button
-const CHARACTER_SHEET_BUTTON: &str = "\n\nCHARACTER SHEET BUTTON - the writer has just pressed the button that keeps this page as their character sheet (from now on you are shown it from the other pages). If this page is the official D&D character sheet and its boxes are empty: fill it in, with fill_character_sheet if there is a character in CHARACTERS, or else with make_character, using any name, race and class written on the page (if there are none, ask them with write_note, in one short sentence, which character they would like). If the sheet is filled in already, or it is not the official sheet, call stay_quiet.";
+const CHARACTER_SHEET_BUTTON: &str = "\n\nCHARACTER SHEET BUTTON - the writer has just pressed the button that keeps this page as their character sheet (from now on you are shown it from the other pages). If the page is empty, or has only a few words on it and no sheet: call draw_character_sheet WITHOUT a name, to draw an empty sheet for them to fill in themselves - unless the words on the page say which character to put on it (then make_character with \"draw_sheet\": true, using what they wrote; or draw_character_sheet with the name, only for a character of that name in CHARACTERS). If the page is a character sheet (the official D&D one, or one drawn on the page) that the player has started filling in, with boxes still empty: fill in the rest with make_character, giving it exactly what they wrote in the boxes (only the empty boxes are written in). If the sheet is all empty, or filled in already, or the page is something else, call stay_quiet.";
 
 /// What the model is told when the writer has pressed the panel's map button
 const MAP_BUTTON: &str = "\n\nMAP BUTTON - the player has just pressed the button asking for a map of where the story is now: call draw_map (a battle map with everyone on it if there is a fight, or else a room map of where they are and who is there), even if MEMORY has one.";
@@ -1146,6 +1256,44 @@ fn panel_request(writer: &NoteWriter, config: &Config, event: &coordinator::Trig
             tokio::task::block_in_place(|| {
                 writer.write(written, |page, _| (place_note(NoteKind::Answer, &text, None, &page.lines).svg(), note_shortfall_at_full_size(NoteKind::Answer, &text, None, &page.lines)))
             })
+        }
+        // A drawing made on the PC, drawn as ghostwriter draws (for redoing part of one): the
+        // SVG of the screen in /tmp/ghostwriter-draw.svg, and the places to rub out first, one
+        // "left top right bottom" a line, in /tmp/ghostwriter-draw.erase
+        coordinator::TriggerEvent::Ask(what) if what == "svg" => {
+            let Ok(svg) = std::fs::read_to_string("/tmp/ghostwriter-draw.svg") else {
+                log::error!("Asked to draw an SVG, but there is none in /tmp/ghostwriter-draw.svg");
+                return false;
+            };
+            let erase: Vec<(f32, f32, f32, f32)> = std::fs::read_to_string("/tmp/ghostwriter-draw.erase")
+                .unwrap_or_default()
+                .lines()
+                .filter_map(|line| {
+                    let numbers: Vec<f32> = line.split_whitespace().filter_map(|number| number.parse().ok()).collect();
+                    (numbers.len() == 4).then(|| (numbers[0], numbers[1], numbers[2], numbers[3]))
+                })
+                .collect();
+            let _ = std::fs::remove_file("/tmp/ghostwriter-draw.svg");
+            let _ = std::fs::remove_file("/tmp/ghostwriter-draw.erase");
+            info!("Drawing an SVG from the PC, rubbing out {} places first", erase.len());
+            let written = Written { kind: "answer", about: "a drawing", wrote: "(a drawing)".to_string() };
+            tokio::task::block_in_place(|| writer.write_over(written, |_, _| (svg.clone(), 0, erase.clone())))
+        }
+        coordinator::TriggerEvent::Ask(what) if what == "progression" => {
+            let character = writer.kept_character(None);
+            let class = character.as_ref().and_then(|character| character.class_table());
+            let Some(class) = class else {
+                info!("No character with a class of the rules here, to draw the level path of");
+                return false;
+            };
+            info!("Drawing {}'s {} level path", character.as_ref().map(|character| character.request.name.as_str()).unwrap_or(""), class.name);
+            match tokio::task::block_in_place(|| writer.draw_progression(character.as_ref(), class)) {
+                Ok(()) => true,
+                Err(why) => {
+                    log::error!("Could not draw the level path: {}", why);
+                    true
+                }
+            }
         }
         coordinator::TriggerEvent::SaveSheet => {
             if let Err(e) = tokio::task::block_in_place(|| writer.save_sheet()) {
@@ -1202,7 +1350,15 @@ fn request_refresh(area: Option<(u32, u32, u32, u32)>) {
 
 fn request_refresh_quietly(area: Option<(u32, u32, u32, u32)>) {
     let mut refresh = REFRESH.lock().unwrap();
-    *refresh = (refresh.0 + 1, area);
+    // Numbered from the time the first time, not from 1: the toolbar patch does each number
+    // once, and goes on running when ghostwriter is restarted, so numbering from 1 again would
+    // look to it like the refreshes it has done already
+    let next = if refresh.0 == 0 {
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|time| (time.as_secs() % 1_000_000_000) as u32).unwrap_or(1).max(1)
+    } else {
+        refresh.0.wrapping_add(1).max(1)
+    };
+    *refresh = (next, area);
 }
 
 /// The latest refresh asked for: its number, which goes up by one each time, and where
@@ -1321,6 +1477,7 @@ impl NoteWriter {
                 test_mode: config.is_test_mode(),
                 pen: DrawingPen::from_name(&config.pen)?,
                 select_pen: !config.no_select_pen,
+                lines_wider: 1.0,
             },
             output_file: config.output_file.clone(),
             input_png: config.input_png.clone(),
@@ -1343,6 +1500,33 @@ impl NoteWriter {
     /// full size. If it needs more, what `when_full` says is done.
     /// Whether it was written.
     fn write(&self, written: Written, layout: impl Fn(&PageWriting, Option<i32>) -> (String, u32)) -> bool {
+        self.write_over(written, |page, scrolled_by| {
+            let (svg, short_by) = layout(page, scrolled_by);
+            (svg, short_by, Vec::new())
+        })
+    }
+
+    /// The same, rubbing out the places (left, top, right, bottom) `layout` also gives first:
+    /// for writing over what was there
+    fn write_over(&self, written: Written, layout: impl Fn(&PageWriting, Option<i32>) -> (String, u32, Vec<(f32, f32, f32, f32)>)) -> bool {
+        self.write_with(written, false, layout)
+    }
+
+    /// Writing on a character sheet: its small writing drawn with the page zoomed in, to come out
+    /// sharp (see sheet_zoom); otherwise as `write`
+    fn write_sheet(&self, written: Written, layout: impl Fn(&PageWriting, Option<i32>) -> (String, u32)) -> bool {
+        self.write_with(written, true, |page, scrolled_by| {
+            let (svg, short_by) = layout(page, scrolled_by);
+            (svg, short_by, Vec::new())
+        })
+    }
+
+    /// Writing over boxes of a character sheet, its small writing zoomed in
+    fn write_sheet_over(&self, written: Written, layout: impl Fn(&PageWriting, Option<i32>) -> (String, u32, Vec<(f32, f32, f32, f32)>)) -> bool {
+        self.write_with(written, true, layout)
+    }
+
+    fn write_with(&self, written: Written, sheet: bool, layout: impl Fn(&PageWriting, Option<i32>) -> (String, u32, Vec<(f32, f32, f32, f32)>)) -> bool {
         if self.pen_activity.interrupted() {
             info!("Not writing: writing started again while the answer was being worked out");
             return false;
@@ -1375,7 +1559,7 @@ impl NoteWriter {
             }
             scrolled_by = check.scrolled_by;
         }
-        let (mut svg, short_by) = layout(&page, Some(scrolled_by));
+        let (mut svg, short_by, mut erase) = layout(&page, Some(scrolled_by));
 
         // Not enough room below the writing: make some, as the settings say, and place it again
         let mut moved = false;
@@ -1390,11 +1574,11 @@ impl NoteWriter {
                         Ok((after_page, Some(after))) => {
                             if let Some((by, _)) = before.scrolled_up_to(&after).filter(|&(by, _)| by < 0) {
                                 info!("The page scrolled {} px; placing the answer again", -by);
-                                svg = layout(&after_page, Some(scrolled_by + by)).0;
+                                (svg, _, erase) = layout(&after_page, Some(scrolled_by + by));
                                 moved = true;
                             } else if before.changed_share(&after) > most_change {
                                 info!("The page scrolled further than could be measured: writing the answer under what is on the screen now");
-                                svg = layout(&after_page, None).0;
+                                (svg, _, erase) = layout(&after_page, None);
                                 moved = true;
                             } else {
                                 info!("The page did not scroll; writing the answer smaller instead");
@@ -1409,7 +1593,7 @@ impl NoteWriter {
                     match turn_page(true).and_then(|()| page_lines(None, false)) {
                         Ok((after_page, Some(after))) if before.changed_share(&after) > most_change => {
                             info!("On the next page: writing the answer there, under any writing on it");
-                            svg = layout(&after_page, None).0;
+                            (svg, _, erase) = layout(&after_page, None);
                             moved = true;
                         }
                         Ok(_) => info!("The page did not turn; writing the answer smaller instead"),
@@ -1426,10 +1610,25 @@ impl NoteWriter {
         }
 
         self.pen_activity.start_drawing();
-        let drawn = if self.keep_pen && !self.how.no_draw && !self.how.test_mode {
-            write_with_selected_pen(&svg, &self.pen, &self.how)
+        if !erase.is_empty() && !self.how.no_draw && !self.how.test_mode && self.input_png.is_none() {
+            info!("Rubbing out {} places before writing over them", erase.len());
+            if let Err(e) = lock!(self.pen).erase_rects(&erase) {
+                log::error!("Could not rub out what was there: {}", e);
+            }
+            // Writing the eraser missed (a pass the tablet did not take): rubbed out once more
+            std::thread::sleep(Duration::from_millis(400));
+            let left = ink_left_in(&erase);
+            if !left.is_empty() {
+                info!("{} of the places still had writing in them: rubbing them out again", left.len());
+                if let Err(e) = lock!(self.pen).erase_rects(&left) {
+                    log::error!("Could not rub out what was there: {}", e);
+                }
+            }
+        }
+        let drawn = if sheet && !self.how.no_draw && !self.how.test_mode && self.input_png.is_none() {
+            self.draw_sheet_zoomed(&svg)
         } else {
-            draw_svg(&svg, &self.keyboard, &self.pen, &self.how)
+            self.draw_now(&svg, &self.how)
         };
         self.pen_activity.stop_drawing();
         if let Err(e) = drawn {
@@ -1461,30 +1660,50 @@ impl NoteWriter {
         true
     }
 
-    /// Where the official character sheet is on the screen, if it is there
-    fn find_official_sheet(&self) -> Option<ghostwriter::official_sheet::SheetFit> {
+    /// Where a character sheet is on the screen, if one is there (the official sheet, or the
+    /// sheet drawn on a notebook page), and which of its boxes have been written in already
+    fn find_sheet(&self) -> Option<(ghostwriter::official_sheet::SheetFit, std::collections::HashSet<String>)> {
         use ghostwriter::marking::is_ink;
-        use ghostwriter::official_sheet::find_sheet;
+        use ghostwriter::official_sheet::{find_any_sheet, written_fields};
         if self.how.test_mode {
             return None;
         }
+        let found = |inked: &dyn Fn(u32, u32) -> bool| {
+            let fit = find_any_sheet(inked)?;
+            let written = written_fields(&fit, inked);
+            if !written.is_empty() {
+                let mut boxes: Vec<&String> = written.iter().collect();
+                boxes.sort();
+                info!("Boxes of the sheet written in already, to be left as they are: {:?}", boxes);
+            }
+            Some((fit, written))
+        };
         if let Some(input_png) = &self.input_png {
             let image = image::open(input_png).ok()?.to_rgb8();
-            return find_sheet(|x, y| image.get_pixel_checked(x, y).is_some_and(|p| is_ink((p[0], p[1], p[2]))));
+            return found(&|x, y| image.get_pixel_checked(x, y).is_some_and(|p| is_ink((p[0], p[1], p[2]))));
         }
         let mut screenshot = Screenshot::new().ok()?;
         screenshot.take_screenshot().ok()?;
-        find_sheet(|x, y| screenshot.get_pixel(x, y).is_some_and(is_ink))
+        found(&|x, y| screenshot.get_pixel(x, y).is_some_and(is_ink))
     }
 
-    /// Write a character: into the official sheet, if it is on the screen; or else as
-    /// `otherwise` lays it out (given the page and where the request was). Remembered in full,
+    /// Whether the page on the screen has next to nothing written on it: a few lines, high up
+    fn page_is_nearly_empty(&self) -> bool {
+        match page_lines(self.input_png.as_deref(), self.how.test_mode) {
+            Ok((page, _)) => page.lines.len() <= 4 && page.lines.iter().all(|line| line.bottom < VIRTUAL_HEIGHT * 2 / 5),
+            Err(_) => false,
+        }
+    }
+
+    /// Write a character: into the character sheet (the official one, or one drawn on the
+    /// page), if one is on the screen; or else as `otherwise` lays it out (given the page and where the request was). Remembered in full,
     /// as new if `new`; and the page, written, kept as the notebook's character sheet.
     fn write_character(
         &self,
         character: &ghostwriter::tabletop::Character,
         near_y: Option<u32>,
         new: bool,
+        draws_sheet: bool,
         otherwise: impl Fn(&PageWriting, Option<u32>) -> (String, u32),
     ) {
         let name = character.request.name.clone();
@@ -1492,7 +1711,7 @@ impl NoteWriter {
             if let (Some(memory), Some(place)) = (&self.memory, ghostwriter::memory::current_place()) {
                 match serde_json::to_value(character) {
                     Ok(json) => {
-                        if let Err(e) = memory.save_character(&place.notebook_id, &name, json) {
+                        if let Err(e) = memory.save_character(&place.owner, &name, json) {
                             log::error!("Could not keep the character: {}", e);
                         }
                     }
@@ -1500,19 +1719,32 @@ impl NoteWriter {
                 }
             }
         }
-        let sheet = self.find_official_sheet();
+        let sheet = self.find_sheet();
         let written = Written { kind: ghostwriter::memory::CHARACTER, about: &name, wrote: character.summary() };
-        let wrote = match sheet {
-            Some(fit) => {
-                info!("The official character sheet is on the screen: filling it in");
-                self.write(written, |_, scrolled_by| match scrolled_by {
-                    Some(by) => (ghostwriter::official_sheet::fill(character, &fit.moved(by)), 0),
-                    None => (String::from(r#"<svg xmlns="http://www.w3.org/2000/svg" width="768" height="1024"></svg>"#), 0),
+        let wrote = match &sheet {
+            Some((fit, filled_in)) => {
+                info!("The {} character sheet is on the screen: filling in its empty boxes", if fit.drawn { "drawn" } else { "official" });
+                self.write_sheet(written, |_, scrolled_by| match scrolled_by {
+                    Some(by) => (ghostwriter::official_sheet::fill_except(character, &fit.moved(by), filled_in), 0),
+                    None => (format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="{VIRTUAL_WIDTH}" height="{VIRTUAL_HEIGHT}"></svg>"#), 0),
                 })
             }
+            // A sheet drawn on the page is a sheet too; tables are not
+            None if draws_sheet => self.write_sheet(written, |page, scrolled_by| otherwise(page, scrolled(near_y, scrolled_by))),
             None => self.write(written, |page, scrolled_by| otherwise(page, scrolled(near_y, scrolled_by))),
         };
-        if wrote && (sheet.is_some() || new) {
+        if wrote && (sheet.is_some() || draws_sheet) {
+            // The sheet has the character as they are now
+            if let Some(place) = ghostwriter::memory::current_place() {
+                self.set_sheet_info(&place.owner, None, Some(&name));
+            }
+            let mut written_up = character.clone();
+            if !written_up.state.sheet_out_of_date.is_empty() {
+                written_up.state.sheet_out_of_date.clear();
+                self.keep_character(&written_up);
+            }
+        }
+        if wrote && (sheet.is_some() || new || draws_sheet) {
             // The sheet, as written, is the one to show from other pages
             self.look_again();
             if let Err(e) = self.save_sheet() {
@@ -1531,15 +1763,564 @@ impl NoteWriter {
         let place = ghostwriter::memory::open_place(std::path::Path::new(ghostwriter::memory::XOCHITL_DIR))?;
         let mut screenshot = Screenshot::new()?;
         screenshot.take_screenshot()?;
-        let path = memory.sheet_path(&place.notebook_id);
+        let path = memory.sheet_path(&place.owner);
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        screenshot.save_image(&path.to_string_lossy())?;
-        // The latest from any notebook too, for a game played across documents
-        std::fs::copy(&path, memory.latest_sheet_path())?;
+        // Just the sheet, sharp enough for its small numbers to be read; or else the page
+        match ghostwriter::official_sheet::sharp_sheet(&screenshot, SHARP_SHEET_SIZE) {
+            Some(png) => {
+                std::fs::write(&path, png)?;
+                info!("Kept a sharp picture of the character sheet");
+            }
+            None => screenshot.save_image(&path.to_string_lossy())?,
+        }
+        self.set_sheet_info(&place.owner, Some(&place.page_id), None);
         info!("Kept page {} of \"{}\" as its character sheet", place.page_number, place.notebook_name);
         Ok(())
+    }
+
+    /// Draw an SVG of the screen now, with the pen as the settings say
+    fn draw_now(&self, svg: &str, how: &SvgDrawing) -> Result<()> {
+        if self.keep_pen && !how.no_draw && !how.test_mode {
+            write_with_selected_pen(svg, &self.pen, how)
+        } else {
+            draw_svg(svg, &self.keyboard, &self.pen, how)
+        }
+    }
+
+    /// Draw a character sheet's SVG: all but its small writing as it is, then the small writing
+    /// with the page zoomed in, a part at a time; the whole screen refreshed after
+    fn draw_sheet_zoomed(&self, svg: &str) -> Result<()> {
+        use ghostwriter::sheet_zoom::{plain_svg, split};
+        let (rest, small) = split(svg);
+        self.draw_now(&rest, &self.how)?;
+        if small.is_empty() {
+            return Ok(());
+        }
+        let (left, lost, (dx, dy)) = self.write_small_zoomed(&small);
+        if !left.is_empty() && !lost {
+            info!("Drawing {} pieces of small writing without zooming, {:.0} px across and {:.0} down where the page is now", left.len(), dx, dy);
+            let svg = plain_svg(&small, &left).replacen("<text", &format!("<g transform=\"translate({dx} {dy})\"><text"), 1).replace("</svg>", "</g></svg>");
+            self.draw_now(&svg, &self.how)?;
+        } else if lost {
+            log::error!("The sheet was not where it should be after zooming out: {} pieces of small writing not drawn", left.len());
+        }
+        // The page was zoomed in and out: all of it refreshed
+        WRITTEN_AREA.lock().unwrap().whole = true;
+        request_refresh(None);
+        Ok(())
+    }
+
+    /// Draw the small writing of a sheet with the page zoomed in, a window at a time, watching
+    /// the screen after every move and correcting from what it shows:
+    /// - zoomed with a pinch about a fixed point (the page scales about it; a pinch that also
+    ///   slides is taken by the tablet for a drag, and does not zoom);
+    /// - the sheet found on the zoomed screen, and the page dragged with two fingers (across and
+    ///   down separately: a drag keeps to one direction) until the window is on the screen;
+    /// - the writing drawn where the sheet is (planned for the pen's line as much wider as the
+    ///   page is zoomed);
+    /// - zoomed out about the point that brings the page back, and dragged until it is exactly
+    ///   where it was.
+    /// Every finger keeps clear of the toolbar and the screen's edges; the tool selected is put
+    /// back if it changed. The pieces not drawn, and whether the sheet was lost.
+    fn write_small_zoomed(&self, small: &[ghostwriter::sheet_zoom::SmallText]) -> (Vec<usize>, bool, (f32, f32)) {
+        use ghostwriter::official_sheet::{find_sheet_near, SheetFit};
+        use ghostwriter::sheet_zoom::{expected_zoomed, windows, window_on_screen, zoomed_svg, ZOOM};
+        let everything: Vec<usize> = (0..small.len()).collect();
+        // The ink just drawn settles, then the sheet is found where the drawing put it
+        std::thread::sleep(Duration::from_millis(1500));
+        let Some((laid_out, _)) = self.find_sheet() else {
+            info!("Not zooming in: the sheet is not found on the screen");
+            return (everything, false, (0.0, 0.0));
+        };
+        let tool_before = ghostwriter::touch::selected_palette_tool();
+        let look = |expected: &SheetFit, slack: (i32, i32)| -> Option<SheetFit> {
+            let mut screenshot = Screenshot::new().ok()?;
+            screenshot.take_screenshot().ok()?;
+            let inked = |x: u32, y: u32| screenshot.get_pixel(x, y).is_some_and(ghostwriter::marking::is_ink);
+            // Right where it was expected, less of it need match (a view of mostly empty boxes has
+            // few edges); further off, it must match well
+            if expected.drawn {
+                if let Some(found) = ghostwriter::drawn_sheet::locate_surely(expected, inked, (30, 30), 0.65) {
+                    return Some(found);
+                }
+            }
+            find_sheet_near(expected, inked, slack)
+        };
+        // Where fingers may go: clear of the toolbar at the left, the buttons at the top and the edges
+        let (safe_left, safe_right, safe_top, safe_bottom) = (80, VIRTUAL_WIDTH as i32 - 30, 90, VIRTUAL_HEIGHT as i32 - 50);
+        const SPREAD: i32 = 100;
+        let zoomed_spread = (SPREAD as f32 * ZOOM) as i32;
+        // A pinch's middle, so that both fingers stay where they may, at both spreads
+        let safe_middle = |(x, y): (f32, f32)| -> (i32, i32) {
+            let half = zoomed_spread / 2;
+            ((x.round() as i32).clamp(safe_left + half, safe_right - half), (y.round() as i32).clamp(safe_top, safe_bottom))
+        };
+        // Drag the page with two fingers, by so much across or down (one at a time)
+        let drag_once = |dx: i32, dy: i32| -> Result<()> {
+            let (x, y) = (VIRTUAL_WIDTH as i32 / 2, VIRTUAL_HEIGHT as i32 / 2);
+            let dx = dx.clamp(-(x - safe_left - SPREAD / 2 - 10), safe_right - x - SPREAD / 2 - 10);
+            let dy = dy.clamp(-(y - safe_top - 10), safe_bottom - y - 10);
+            let start = (x - dx / 2, y - dy / 2);
+            pinch(start, (start.0 + dx, start.1 + dy), SPREAD, SPREAD)?;
+            std::thread::sleep(Duration::from_millis(800));
+            Ok(())
+        };
+        let drag = drag_once;
+        // Bring the page to where it should be: dragged and looked at again, a few times at most.
+        // A short drag is not to be trusted (the tablet takes some and not others), so the page is
+        // left within that of where it should be: what is drawn after goes by where it is.
+        const LEAST_DRAG: i32 = 60;
+        let settle = |mut now: SheetFit, want: (f32, f32)| -> Option<SheetFit> {
+            for _ in 0..4 {
+                let (dx, dy) = ((want.0 - now.left).round() as i32, (want.1 - now.top).round() as i32);
+                if dx.abs() < LEAST_DRAG && dy.abs() < LEAST_DRAG {
+                    return Some(now);
+                }
+                let (dx, dy) = (if dx.abs() < LEAST_DRAG { 0 } else { dx }, if dy.abs() < LEAST_DRAG { 0 } else { dy });
+                info!("The page is {} px across and {} px down from where it should be: dragging it", -dx, -dy);
+                if dx != 0 {
+                    drag(dx, 0).ok()?;
+                    now = look(&SheetFit { left: now.left + dx as f32, ..now }, (80, 80))?;
+                }
+                if dy != 0 {
+                    drag(0, dy).ok()?;
+                    now = look(&SheetFit { top: now.top + dy as f32, ..now }, (80, 80))?;
+                }
+            }
+            Some(now)
+        };
+
+        let mut drawn: Vec<usize> = Vec::new();
+        let mut lost = false;
+        let mut now = laid_out;
+        // A second pass for what the first could not get onto the screen
+        let mut queue: std::collections::VecDeque<((f32, f32), Vec<usize>)> = windows(small).into();
+        let mut passes = 1;
+        while let Some((middle, pieces)) = queue.pop_front() {
+            if self.pen_activity.interrupted() {
+                info!("Writing started again: no more zooming");
+                break;
+            }
+            // Zoomed about a fixed point, chosen so that the window comes out in the middle of the
+            // screen (or as near as the fingers may go); the window where the page is now
+            let screen_middle = ghostwriter::sheet_zoom::clear_middle();
+            let middle = (middle.0 + now.left - laid_out.left, middle.1 + now.top - laid_out.top);
+            let centre = safe_middle(((ZOOM * middle.0 - screen_middle.0) / (ZOOM - 1.0), (ZOOM * middle.1 - screen_middle.1) / (ZOOM - 1.0)));
+            if let Err(e) = pinch(centre, centre, SPREAD, zoomed_spread) {
+                log::error!("Could not zoom in: {}", e);
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1500));
+            let expected = expected_zoomed(&now, (centre.0 as f32, centre.1 as f32), (centre.0 as f32, centre.1 as f32));
+            let Some(mut zoomed) = look(&expected, (80, 80)).or_else(|| look(&expected, (400, 800))) else {
+                info!("Zoomed in, but the sheet is not found on the zoomed screen: no more zooming");
+                // Perhaps it did not zoom: back to where it was, if it can be found
+                let mut found = look(&laid_out, (120, 700));
+                if found.is_none() {
+                    let _ = pinch(centre, centre, zoomed_spread, SPREAD);
+                    std::thread::sleep(Duration::from_millis(1500));
+                    found = look(&laid_out, (120, 700));
+                }
+                match found.and_then(|found| settle(found, (laid_out.left, laid_out.top))) {
+                    Some(found) => now = found,
+                    None => lost = true,
+                }
+                break;
+            };
+            // The window on the screen, clear of its edges: dragged there if it is not
+            if let Some(want) = window_on_screen(small, &pieces, &laid_out, &zoomed) {
+                match settle(zoomed, want) {
+                    Some(there) => zoomed = there,
+                    None => info!("Could not bring that part of the sheet onto the screen"),
+                }
+            }
+            let (svg, these) = zoomed_svg(small, &pieces, &laid_out, &zoomed);
+            // What is not on the screen this time goes in another pass
+            let missed: Vec<usize> = pieces.iter().copied().filter(|index| !these.contains(index)).collect();
+            if !these.is_empty() {
+                let how = SvgDrawing { lines_wider: zoomed.scale / laid_out.scale, ..self.how.clone() };
+                info!("Zoomed in {:.2}x on part of the sheet: drawing {} pieces of small writing", zoomed.scale / laid_out.scale, these.len());
+                // Slowly: zoomed in, the tablet draws more slowly, and drops strokes sent faster
+                let device_model = lock!(self.pen).device_model();
+                match Drawing::plan(&svg, device_model, how.model()).and_then(|planned| lock!(self.pen).draw_slowly(&planned)) {
+                    Ok(()) => drawn.extend(these),
+                    Err(e) => log::error!("Could not draw zoomed in: {}", e),
+                }
+                // The tablet takes no finger for a while after many pen strokes
+                std::thread::sleep(Duration::from_millis(3000));
+            }
+            // Zoomed out about the point that puts the page back where it was (zooming out to the
+            // whole page puts it back across by itself), then dragged to exactly there
+            let out_centre = safe_middle((VIRTUAL_WIDTH as f32 / 2.0, (ZOOM * laid_out.top - zoomed.top) / (ZOOM - 1.0)));
+            if let Err(e) = pinch(out_centre, out_centre, zoomed_spread, SPREAD) {
+                log::error!("Could not zoom out: {}", e);
+            }
+            std::thread::sleep(Duration::from_millis(1500));
+            // Still zoomed in (the pinch not taken): once more, after a while
+            let mut unzoomed = look(&laid_out, (120, 800));
+            if unzoomed.is_none() && look(&zoomed, (120, 120)).is_some() {
+                info!("Still zoomed in: zooming out again");
+                std::thread::sleep(Duration::from_millis(2000));
+                let _ = pinch(out_centre, out_centre, zoomed_spread, SPREAD);
+                std::thread::sleep(Duration::from_millis(1500));
+                unzoomed = look(&laid_out, (120, 800));
+            }
+            match unzoomed.and_then(|found| settle(found, (laid_out.left, laid_out.top))) {
+                Some(found) => now = found,
+                None => {
+                    lost = true;
+                    break;
+                }
+            }
+            if !missed.is_empty() && passes < 2 {
+                let subset: Vec<ghostwriter::sheet_zoom::SmallText> = missed.iter().map(|&index| small[index].clone()).collect();
+                for (middle, pieces) in windows(&subset) {
+                    queue.push_back((middle, pieces.into_iter().map(|index| missed[index]).collect()));
+                }
+                passes += 1;
+            }
+        }
+        // The palette and tool as they were (zooming in closes the palette): only with the page back
+        // as it was, where the palette can be read
+        if !lost && tool_before.is_some() && ghostwriter::touch::selected_palette_tool().is_none() {
+            info!("Zooming closed the tool palette: opening it again");
+            let _ = tap_screen((35, 35));
+            std::thread::sleep(Duration::from_millis(1200));
+        }
+        let tool_after = ghostwriter::touch::selected_palette_tool();
+        if let (Some(before), Some(after), false) = (tool_before, tool_after, lost) {
+            if before == after {
+                // as it was
+            } else {
+            info!("The tool selected changed from {} to {} while zooming: selecting {} again", before, after, before);
+            let tool = match before {
+                0 => ghostwriter::touch::PenTool::Ballpoint,
+                1 => ghostwriter::touch::PenTool::Fineliner,
+                other => ghostwriter::touch::PenTool::Other(other),
+            };
+            if let Err(e) = switch_tool(tool) {
+                log::error!("Could not select the tool again: {}", e);
+            }
+            }
+        }
+        let left: Vec<usize> = everything.into_iter().filter(|index| !drawn.contains(index)).collect();
+        (left, lost, (now.left - laid_out.left, now.top - laid_out.top))
+    }
+
+    /// Whether this is a test run (nothing drawn, or a picture of a page given): then nothing is
+    /// sent anywhere either
+    fn is_testing(&self) -> bool {
+        self.how.no_draw || self.how.test_mode || self.input_png.is_some()
+    }
+
+    /// Which page of the notebook is its character sheet, and whose it is, as far as is known
+    fn sheet_info(&self, owner: &str) -> (Option<String>, Option<String>) {
+        let Some(memory) = &self.memory else {
+            return (None, None);
+        };
+        let info: serde_json::Value = std::fs::read_to_string(memory.sheet_info_path(owner)).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
+        (info["page_id"].as_str().map(str::to_string), info["character"].as_str().map(str::to_string))
+    }
+
+    /// Keep which page is the notebook's character sheet and whose, each if given
+    fn set_sheet_info(&self, owner: &str, page_id: Option<&str>, character: Option<&str>) {
+        let Some(memory) = &self.memory else {
+            return;
+        };
+        let (old_page, old_character) = self.sheet_info(owner);
+        let info = serde_json::json!({
+            "page_id": page_id.map(str::to_string).or(old_page),
+            "character": character.map(str::to_string).or(old_character),
+        });
+        let path = memory.sheet_info_path(owner);
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        if let Err(e) = std::fs::write(&path, info.to_string()) {
+            log::error!("Could not keep which page is the character sheet: {}", e);
+        }
+    }
+
+    /// The open notebook's character of this name, or with no name its last made
+    fn kept_character(&self, name: Option<&str>) -> Option<ghostwriter::tabletop::Character> {
+        let (memory, place) = self.memory.as_ref().zip(ghostwriter::memory::current_place())?;
+        let mut character: ghostwriter::tabletop::Character = serde_json::from_value(memory.character(&place.owner, name)?).ok()?;
+        // Gear left for repair, back if its day has come
+        let back = character.take_back_gear(memory.clock(&place.owner).day);
+        if !back.is_empty() {
+            info!("{}: {}", character.request.name, back.join("; "));
+            if !character.state.sheet_out_of_date.iter().any(|field| field == "Equipment") {
+                character.state.sheet_out_of_date.push("Equipment".to_string());
+            }
+            self.keep_character(&character);
+        }
+        Some(character)
+    }
+
+    /// A dead character back at the well they last drank from (the campaign's towns), with
+    /// full health: what happened, or none if they are not dead or have no town to come back to
+    fn bring_back_if_dead(&self, character: &mut ghostwriter::tabletop::Character) -> Option<String> {
+        if !character.state.dead {
+            return None;
+        }
+        let (memory, place) = self.memory.as_ref().zip(ghostwriter::memory::current_place())?;
+        let mut travel = memory.travel(&place.owner);
+        let back = travel.bring_back(character)?;
+        if let Err(e) = memory.save_travel(&place.owner, &travel) {
+            log::error!("Could not keep the towns: {}", e);
+        }
+        info!("{}", back);
+        Some(back)
+    }
+
+    /// A class's level path (a skill tree to tick off), drawn under the writing on the page at
+    /// full size: a screenful at a time, the page scrolled on between them, each scroll measured
+    /// so the rest lines up. Whether all of it was drawn, or why not.
+    fn draw_progression(&self, character: Option<&ghostwriter::tabletop::Character>, class: &ghostwriter::srd::ClassTable) -> Result<(), String> {
+        use ghostwriter::progression::{pieces, svg_of, Piece};
+        let laid_out: std::cell::RefCell<Option<Vec<Piece>>> = std::cell::RefCell::new(None);
+        let drawn: std::cell::RefCell<Vec<bool>> = std::cell::RefCell::new(Vec::new());
+        // How far the page has moved up since the path was laid out
+        let mut moved = 0.0f32;
+        let summary = format!("{}{} level path (a tree from level 1 at the bottom to 20 at the top, to tick off)", character.map(|character| format!("{}'s ", character.request.name)).unwrap_or_default(), class.name);
+        for band in 0..6 {
+            let this_band: std::cell::Cell<f32> = std::cell::Cell::new(moved);
+            let wrote = self.write(Written { kind: "answer", about: "level path", wrote: summary.clone() }, |page, scrolled_by| {
+                let Some(scrolled_by) = scrolled_by else {
+                    return (svg_of(&[], 0.0), 0);
+                };
+                let mut laid = laid_out.borrow_mut();
+                if laid.is_none() {
+                    // Under the writing already on the page
+                    let top = page.lines.iter().map(|line| line.bottom).max().map(|bottom| bottom as f32 + 30.0).unwrap_or(40.0).max(40.0);
+                    let all = pieces(class, character, top);
+                    *drawn.borrow_mut() = vec![false; all.len()];
+                    *laid = Some(all);
+                }
+                let all = laid.as_ref().unwrap();
+                let now = moved - scrolled_by as f32;
+                this_band.set(now);
+                let mut done = drawn.borrow_mut();
+                let fits: Vec<usize> = (0..all.len()).filter(|&index| !done[index] && all[index].top - now >= 8.0 && all[index].bottom - now <= VIRTUAL_HEIGHT as f32 - 12.0).collect();
+                for &index in &fits {
+                    done[index] = true;
+                }
+                let shown: Vec<&Piece> = fits.iter().map(|&index| &all[index]).collect();
+                (svg_of(&shown, now), 0)
+            });
+            moved = this_band.get();
+            if !wrote && band == 0 {
+                return Err("could not write on the page".to_string());
+            }
+            let next = {
+                let laid = laid_out.borrow();
+                let done = drawn.borrow();
+                laid.as_ref().and_then(|all| (0..all.len()).find(|&index| !done[index]).map(|index| all[index].top))
+            };
+            let Some(next_top) = next else {
+                return Ok(());
+            };
+            // The next undrawn level brought up near the top of the screen. The tablet takes no
+            // finger while a pen is near it: the writer's Marker away first, and a moment more
+            let Some(before) = self.look_again() else {
+                return Err("could not look at the page before scrolling it".to_string());
+            };
+            let by = (next_top - moved - 60.0).max(80.0) as u32;
+            info!("The level path goes on below the screen: scrolling the page up {} px", by.min(MOST_AUTO_SCROLL));
+            let mut scrolled = false;
+            for attempt in 0..3 {
+                let started = std::time::Instant::now();
+                while lock!(self.pen).writers_pen_is_near() && started.elapsed() < Duration::from_secs(30) {
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                std::thread::sleep(Duration::from_millis(1500));
+                if let Err(e) = tokio::task::block_in_place(|| scroll_page_up(by)) {
+                    return Err(format!("could not scroll the page: {e}"));
+                }
+                // The scroll flings the page on, often to its end: how far it went is measured,
+                // and what is on the screen now is what the next band is placed against
+                let after = match page_lines(None, false) {
+                    Ok((_, Some(after))) => after,
+                    Ok(_) => return Err("could not look at the page after scrolling it".to_string()),
+                    Err(e) => return Err(format!("could not look at the page after scrolling it: {e}")),
+                };
+                if let Some((shift, _)) = before.scrolled_up_to(&after) {
+                    info!("The page scrolled {} px; drawing the rest of the level path", -shift);
+                    moved -= shift as f32;
+                    ghostwriter::page_check::set_asked_about(Some(after));
+                    scrolled = true;
+                    break;
+                }
+                // It moved, but too far (or too oddly) to line up with what was drawn: scrolling
+                // again would only move it further from where the rest belongs
+                if before.changed_share(&after) > ghostwriter::page_check::MOST_CHANGE_FOR_SAME_PAGE {
+                    let _ = before.save_pgm("/tmp/ghostwriter-before-scroll.pgm");
+                    let _ = after.save_pgm("/tmp/ghostwriter-after-scroll.pgm");
+                    return Err("the page moved too far to line up the rest of the level path".to_string());
+                }
+                info!("The page did not scroll (attempt {}): trying again", attempt + 1);
+            }
+            if !scrolled {
+                return Err("the page would not scroll: is a pen resting near the screen?".to_string());
+            }
+        }
+        Err("the page would not scroll far enough for the rest".to_string())
+    }
+
+    /// The character under the campaign's house rules (its hit point multiplier)
+    fn under_house_rules(&self, character: &mut ghostwriter::tabletop::Character) {
+        if let Some((memory, place)) = self.memory.as_ref().zip(ghostwriter::memory::current_place()) {
+            let rules = memory.house_rules(&place.owner);
+            if character.with_hit_point_multiplier(rules.hit_point_multiplier) {
+                info!("{}: {} hit points, by the house rule of {}x", character.request.name, character.hit_points, rules.hit_point_multiplier);
+            }
+        }
+    }
+
+    /// Keep the character as they are now: in full, and as a note for the model
+    fn keep_character(&self, character: &ghostwriter::tabletop::Character) {
+        let Some((memory, place)) = self.memory.as_ref().zip(ghostwriter::memory::current_place()) else {
+            return;
+        };
+        let name = &character.request.name;
+        match serde_json::to_value(character) {
+            Ok(json) => {
+                if let Err(e) = memory.save_character(&place.owner, name, json) {
+                    log::error!("Could not keep the character: {}", e);
+                }
+            }
+            Err(e) => log::error!("Could not keep the character: {}", e),
+        }
+        if let Err(e) = memory.remember(&place, ghostwriter::memory::CHARACTER, name, &character.summary()) {
+            log::error!("Could not remember the character: {}", e);
+        }
+    }
+
+    /// Rewrite the boxes of the character's sheet that are out of date, if their sheet is on
+    /// the screen: each rubbed out, and written again. Whether it was done.
+    fn bring_sheet_up_to_date(&self, character: &mut ghostwriter::tabletop::Character) -> bool {
+        use ghostwriter::official_sheet::{erase_rects, fill_only};
+        let fields = character.state.sheet_out_of_date.clone();
+        if fields.is_empty() {
+            return false;
+        }
+        let Some((fit, _)) = self.find_sheet() else {
+            info!("{}'s sheet is not on the screen: {} boxes to bring up to date when it is", character.request.name, fields.len());
+            return false;
+        };
+        // Not another character's sheet, drawn in this notebook
+        if let (true, Some(place)) = (fit.drawn, ghostwriter::memory::current_place()) {
+            if let (_, Some(whose)) = self.sheet_info(&place.owner) {
+                if !whose.eq_ignore_ascii_case(&character.request.name) {
+                    info!("The character sheet here is {}'s, not {}'s: not writing on it", whose, character.request.name);
+                    return false;
+                }
+            }
+        }
+        info!("Bringing {}'s character sheet up to date: {:?}", character.request.name, fields);
+        let now = character.clone();
+        let written = Written { kind: ghostwriter::memory::CHARACTER, about: &character.request.name, wrote: character.summary() };
+        let wrote = self.write_sheet_over(written, |_, scrolled_by| match scrolled_by {
+            Some(by) => {
+                let fit = fit.moved(by);
+                let erase = erase_rects(&fit, &fields);
+                let mut svg = fill_only(&now, &fit, &fields);
+                // The drawn sheet's own lines that the eraser goes near, drawn again
+                if fit.drawn {
+                    let lines = ghostwriter::drawn_sheet::lines_near(&fit, &erase);
+                    if let Some(end) = svg.rfind("</svg>") {
+                        svg.insert_str(end, &lines);
+                    }
+                }
+                (svg, 0, erase)
+            }
+            None => (format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="{VIRTUAL_WIDTH}" height="{VIRTUAL_HEIGHT}"></svg>"#), 0, Vec::new()),
+        });
+        if wrote {
+            character.state.sheet_out_of_date.clear();
+            self.keep_character(character);
+            self.look_again();
+            if let Err(e) = self.save_sheet() {
+                log::error!("Could not keep the page as the character sheet: {}", e);
+            }
+        }
+        wrote
+    }
+
+    /// If the page open is the notebook's character sheet, and its character has changed since
+    /// it was written, bring it up to date
+    fn catch_up_sheet(&self) {
+        if self.memory.is_none() || self.how.test_mode || self.input_png.is_some() || self.how.no_draw {
+            return;
+        }
+        let Ok(place) = ghostwriter::memory::open_place(std::path::Path::new(ghostwriter::memory::XOCHITL_DIR)) else {
+            return;
+        };
+        let (Some(sheet_page), whose) = self.sheet_info(&place.owner) else {
+            return;
+        };
+        if sheet_page != place.page_id {
+            return;
+        }
+        ghostwriter::memory::set_current_place(Some(place));
+        let Some(mut character) = self.kept_character(whose.as_deref()) else {
+            return;
+        };
+        if character.state.sheet_out_of_date.is_empty() {
+            return;
+        }
+        // The page as it is now is the one to write on
+        if let Ok((_, Some(now))) = page_lines(None, false) {
+            ghostwriter::page_check::set_asked_about(Some(now));
+        }
+        info!("The character sheet is open, and {} has changed since it was written: bringing it up to date", character.request.name);
+        self.bring_sheet_up_to_date(&mut character);
+    }
+
+    /// Something happened to a character (`what` does it, and says what was done): kept, their
+    /// sheet brought up to date if it is on the screen, and if it is not, `text` and what was
+    /// done written on the page as a note
+    fn change_character(&self, name: Option<&str>, about: &str, text: &str, near_y: Option<u32>, what: impl FnOnce(&mut ghostwriter::tabletop::Character) -> Result<String, String>) {
+        let Some(mut character) = self.kept_character(name) else {
+            // A character the player keeps themselves: only the story is written
+            info!("No character {:?} kept in this notebook to change: writing only what happens", name);
+            if text.trim().is_empty() {
+                coordinator::stayed_quiet();
+            } else {
+                write_answer(self, "answer", about, text.trim(), None, near_y);
+            }
+            return;
+        };
+        let before = character.clone();
+        let done = match what(&mut character) {
+            Ok(done) => done,
+            Err(why) => {
+                info!("Could not change {}: {}", character.request.name, why);
+                let reply = format!("{}{}({})", text.trim(), if text.trim().is_empty() { "" } else { "\n" }, why);
+                write_answer(self, "answer", about, &reply, None, near_y);
+                return;
+            }
+        };
+        // Dead: back at their well, as this game's house rules have it
+        let done = match self.bring_back_if_dead(&mut character) {
+            Some(back) => format!("{done}; {back}"),
+            None => done,
+        };
+        info!("{}: {}", character.request.name, done);
+        for field in ghostwriter::official_sheet::changed_fields(&before, &character) {
+            if !character.state.sheet_out_of_date.contains(&field) {
+                character.state.sheet_out_of_date.push(field);
+            }
+        }
+        self.keep_character(&character);
+        if self.bring_sheet_up_to_date(&mut character) {
+            return;
+        }
+        let pending = if character.state.sheet_out_of_date.is_empty() { "" } else { " Your character sheet will be brought up to date when you next open it." };
+        let reply = format!("{}{}({}.{})", text.trim(), if text.trim().is_empty() { "" } else { "\n" }, done, pending);
+        write_answer(self, "answer", about, &reply, None, near_y);
     }
 
     /// Remember something put somewhere else for this page (in the companion PDF)
@@ -1551,16 +2332,90 @@ impl NoteWriter {
         }
     }
 
+    /// Scroll the page up, if need be, so that there is room under the lowest writing on the
+    /// screen for the writer to write more (their next answers, after marking)
+    fn leave_room(&self) {
+        use ghostwriter::note_layout::{scroll_for_room, ROOM_TO_WRITE};
+        if self.how.no_draw || self.how.test_mode || self.input_png.is_some() || self.pen_activity.interrupted() {
+            return;
+        }
+        // The tablet takes no finger on the page while a pen is near it, nor for a moment after
+        // pen strokes (so that a hand resting as it writes does not move the page): wait for the
+        // writer's Marker to move away, and for the strokes just drawn to be a moment past
+        let started = std::time::Instant::now();
+        while lock!(self.pen).writers_pen_is_near() {
+            if started.elapsed() > Duration::from_secs(10) || self.pen_activity.interrupted() {
+                info!("Not leaving room to write: the pen is still at the page");
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        std::thread::sleep(Duration::from_millis(1500));
+        if self.pen_activity.interrupted() {
+            return;
+        }
+        let (page, before) = match page_lines(None, false) {
+            Ok((page, Some(before))) => (page, before),
+            Ok(_) => return,
+            Err(e) => {
+                log::error!("Could not look at the page to leave room: {}", e);
+                return;
+            }
+        };
+        let by = scroll_for_room(&page.lines, ROOM_TO_WRITE);
+        // A little short is room enough; a small scroll only moves the page about
+        if by < 60 {
+            return;
+        }
+        info!("Leaving room to write under the writing: scrolling the page up {} px", by);
+        let most_change = ghostwriter::page_check::MOST_CHANGE_FOR_SAME_PAGE;
+        for attempt in 1..=3 {
+            if let Err(e) = scroll_page_up(by) {
+                log::error!("Could not scroll the page: {}", e);
+                return;
+            }
+            let after = match page_lines(None, false) {
+                Ok((_, Some(after))) => after,
+                Ok(_) => return,
+                Err(e) => {
+                    log::error!("Could not look at the page after scrolling: {}", e);
+                    return;
+                }
+            };
+            if let Some((moved, _)) = before.scrolled_up_to(&after).filter(|&(moved, _)| moved < 0) {
+                info!("The page scrolled {} px: there is room to write under the writing", -moved);
+            } else if before.changed_share(&after) > most_change {
+                info!("The page moved further than could be measured: taking it that there is room to write");
+            } else {
+                info!("The page did not scroll (try {} of 3)", attempt);
+                if attempt < 3 && !self.pen_activity.interrupted() {
+                    std::thread::sleep(Duration::from_millis(1500));
+                    continue;
+                }
+                return;
+            }
+            WRITTEN_AREA.lock().unwrap().whole = true;
+            ghostwriter::page_check::set_asked_about(Some(after));
+            return;
+        }
+    }
+
     /// Take the screen as it is now, with what was just written on it, to be the page that
     /// the next thing written is checked against
-    fn look_again(&self) {
+    fn look_again(&self) -> Option<ghostwriter::page_check::Snapshot> {
         // New ink shows grey at first and turns black a moment later: wait for it, so that
         // it looks the same here as it will next time
         std::thread::sleep(Duration::from_millis(1200));
         match page_lines(None, false) {
-            Ok((_, Some(now))) => ghostwriter::page_check::set_asked_about(Some(now)),
-            Ok(_) => {}
-            Err(e) => log::error!("Could not look at the page again: {}", e),
+            Ok((_, Some(now))) => {
+                ghostwriter::page_check::set_asked_about(Some(now.clone()));
+                Some(now)
+            }
+            Ok(_) => None,
+            Err(e) => {
+                log::error!("Could not look at the page again: {}", e);
+                None
+            }
         }
     }
 
@@ -1720,6 +2575,33 @@ impl PageWork {
     }
 }
 
+/// The places (left, top, right, bottom on the screen) that still have writing in them, a
+/// little in from their edges (clear of a sheet's lines)
+fn ink_left_in(places: &[(f32, f32, f32, f32)]) -> Vec<(f32, f32, f32, f32)> {
+    const IN: f32 = 3.0;
+    const MOST_DOTS: usize = 12;
+    let Ok(mut screenshot) = Screenshot::new() else { return Vec::new() };
+    if screenshot.take_screenshot().is_err() {
+        return Vec::new();
+    }
+    places
+        .iter()
+        .copied()
+        .filter(|&(left, top, right, bottom)| {
+            let (x0, y0, x1, y1) = ((left + IN).max(0.0) as u32, (top + IN).max(0.0) as u32, (right - IN).max(0.0) as u32, (bottom - IN).max(0.0) as u32);
+            let mut dots = 0;
+            for y in y0..y1.max(y0) {
+                for x in x0..x1.max(x0) {
+                    if screenshot.get_pixel(x, y).is_some_and(ghostwriter::marking::is_ink) {
+                        dots += 1;
+                    }
+                }
+            }
+            dots > MOST_DOTS
+        })
+        .collect()
+}
+
 /// A picture of the page with something new drawn on it, after the one being written on, until
 /// the writer has looked at it: while there is one, the toolbar button shows an arrow
 static NEXT_PAGE_WAITING: std::sync::Mutex<Option<(ghostwriter::page_check::Snapshot, std::time::Instant)>> = std::sync::Mutex::new(None);
@@ -1786,14 +2668,39 @@ const PORTRAIT_PORT: u16 = 7861;
 
 /// The most the page is scrolled to make room for an answer, in page pixels: within what the
 /// page check can match (half a screen), so that how far it really scrolled can be measured
-const MOST_AUTO_SCROLL: u32 = 440;
+const MOST_AUTO_SCROLL: u32 = VIRTUAL_HEIGHT * 43 / 100;
 
 /// Scroll the page up by about `by` pixels, as a finger would: a slow drag up the page,
 /// held still at the end so that it does not fling on. Done to the right of the toolbar
 /// and of the AI panel, on the page.
+/// A tap with a finger on the screen
+fn tap_screen(at: (i32, i32)) -> Result<()> {
+    tokio::task::block_in_place(|| {
+        tokio::runtime::Handle::current().block_on(async {
+            let mut touch = Touch::new(false, TriggerCorner::UpperRight)?;
+            touch.touch_start(at).await?;
+            sleep(Duration::from_millis(80)).await;
+            touch.touch_stop().await
+        })
+    })
+}
+
+/// A two-finger pinch on the screen: from `from_spread` pixels apart about `from` to
+/// `to_spread` apart about `to` (spreading zooms in, closing zooms out)
+fn pinch(from: (i32, i32), to: (i32, i32), from_spread: i32, to_spread: i32) -> Result<()> {
+    tokio::task::block_in_place(|| {
+        tokio::runtime::Handle::current().block_on(async {
+            let mut touch = Touch::new(false, TriggerCorner::UpperRight)?;
+            touch.pinch(from, to, from_spread, to_spread).await
+        })
+    })
+}
+
 fn scroll_page_up(by: u32) -> Result<()> {
     let by = by.min(MOST_AUTO_SCROLL) as i32;
-    let (x, start_y) = (VIRTUAL_WIDTH as i32 / 2 + 80, 920);
+    // Low on the page, and right of the AI panel: on the Paper Pro Move it reaches to 300
+    let x = (VIRTUAL_WIDTH as i32 / 2 + 80).min(VIRTUAL_WIDTH as i32 - 60);
+    let start_y = VIRTUAL_HEIGHT as i32 * 9 / 10;
     tokio::task::block_in_place(|| {
         tokio::runtime::Handle::current().block_on(async {
             let mut touch = Touch::new(false, TriggerCorner::UpperRight)?;
@@ -1803,11 +2710,13 @@ fn scroll_page_up(by: u32) -> Result<()> {
                 touch.goto_xy((x, start_y - by * step / steps)).await?;
                 sleep(Duration::from_millis(12)).await;
             }
-            // Held still before letting go, so it stops where it is
-            sleep(Duration::from_millis(400)).await;
+            // Let go while still moving: on the Paper Pro (OS 3.29) holding still before letting
+            // go cancels the scroll entirely, and letting go while moving flings the page on,
+            // often to its end (822 px from the top of an unzoomed page). Callers measure the
+            // shift afterwards rather than trusting `by`.
             touch.touch_stop().await?;
-            // Time for the page to be drawn where it is now
-            sleep(Duration::from_millis(500)).await;
+            // Time for the fling to settle and the page to be drawn where it is now
+            sleep(Duration::from_millis(1200)).await;
             Ok(())
         })
     })
@@ -1817,7 +2726,9 @@ fn scroll_page_up(by: u32) -> Result<()> {
 /// swipe across the page. On the last page of a notebook, turning on adds a new page.
 fn turn_page(forward: bool) -> Result<()> {
     let y = VIRTUAL_HEIGHT as i32 / 2;
-    let (from, to) = if forward { (700, 180) } else { (180, 700) };
+    // From near the right edge to well left, or back
+    let (right, left) = (VIRTUAL_WIDTH as i32 - 68, VIRTUAL_WIDTH as i32 * 180 / 768);
+    let (from, to) = if forward { (right, left) } else { (left, right) };
     tokio::task::block_in_place(|| {
         tokio::runtime::Handle::current().block_on(async {
             let mut touch = Touch::new(false, TriggerCorner::UpperRight)?;
@@ -1842,14 +2753,17 @@ fn add_page_at_end() -> Result<()> {
     tokio::task::block_in_place(|| {
         tokio::runtime::Handle::current().block_on(async {
             let mut touch = Touch::new(false, TriggerCorner::UpperRight)?;
-            touch.touch_start((700, y)).await?;
+            // The new-page button shows near the right edge, as far in as the swipe starts
+            let right = VIRTUAL_WIDTH as i32 - 68;
+            let across = right - VIRTUAL_WIDTH as i32 * 100 / 768;
+            touch.touch_start((right, y)).await?;
             for step in 0..=20 {
-                touch.goto_xy((700 - 600 * step / 20, y)).await?;
+                touch.goto_xy((right - across * step / 20, y)).await?;
                 sleep(Duration::from_millis(10)).await;
             }
             touch.touch_stop().await?;
             sleep(Duration::from_millis(300)).await;
-            touch.touch_start((700, y + 2)).await?;
+            touch.touch_start((right, y + 2)).await?;
             sleep(Duration::from_millis(100)).await;
             touch.touch_stop().await?;
             // Time for the new page to be made and shown
@@ -1885,6 +2799,7 @@ fn register_write_note(engine: &mut Box<dyn LLMEngine>, writer: NoteWriter) -> R
             let row_number = arguments["row"].as_u64().map(|row| row as u32);
             info!("Writing a {:?} about {:?} in row {:?}, near y={:?}: {}", kind, arguments["about"].as_str().unwrap_or(""), row_number, near_y, text);
             let about = arguments["about"].as_str().unwrap_or("");
+            coordinator::note_written(about);
             let written = Written {
                 kind: if kind == NoteKind::Correction { "correction" } else { "answer" },
                 about,
@@ -2030,7 +2945,7 @@ fn register_mark_work(engine: &mut Box<dyn LLMEngine>, writer: NoteWriter) -> Re
                 .collect::<Vec<_>>()
                 .join("; ");
             let written = Written { kind: "marks", about, wrote };
-            writer.write(written, |page, scrolled_by| {
+            let marked = writer.write(written, |page, scrolled_by| {
                 let numbers: Vec<Option<u32>> = marks.iter().map(|(_, row)| *row).collect();
                 let heights: Vec<u32> = marks.iter().map(|(mark, _)| mark.near_y).collect();
                 let rows = rows_for_marks(&numbers, &heights, scrolled_by, &page.rows);
@@ -2039,6 +2954,18 @@ fn register_mark_work(engine: &mut Box<dyn LLMEngine>, writer: NoteWriter) -> Re
                 // scrolling would only take those away
                 (place_marks_beside(&placed, &page.lines).svg(), 0)
             });
+            if !marked {
+                return;
+            }
+            // Anything more asked for with the marking (more sentences to translate, the next
+            // exercises) goes under the writing, the page scrolling up for it if need be
+            let more = arguments["more"].as_str().unwrap_or("").trim();
+            if !more.is_empty() {
+                writer.look_again();
+                write_answer(&writer, "answer", about, more, None, None);
+            }
+            // And room is left under it all for the writer's next answers
+            writer.leave_room();
         }),
     );
     Ok(())
@@ -2056,8 +2983,170 @@ fn register_roll_dice(engine: &mut Box<dyn LLMEngine>, writer: NoteWriter) -> Re
         Box::new(move |arguments: serde_json::Value| {
             let about = arguments["about"].as_str().unwrap_or("");
             let mut lines = Vec::new();
+            // Who has made which kind of roll in this call: a second roll of the same kind with
+            // no one named is someone else's
+            let mut made: Vec<(String, String)> = Vec::new();
             for roll in arguments["rolls"].as_array().cloned().unwrap_or_default() {
                 let spec = roll["dice"].as_str().unwrap_or("");
+                // A roll the rules say how to make: the modifier from the sheet or the monster's
+                // statistics, advantage, critical hits, the number to beat from what it is against
+                let text = |field: &str| roll[field].as_str().map(str::trim).filter(|value| !value.is_empty()).map(str::to_string);
+                if text("kind").is_some() || text("character").is_some() || text("creature").is_some() {
+                    use ghostwriter::rolls::{monster, Kind, Roll, Who};
+                    let who = |name: Option<String>, as_character: bool| -> Option<Who> {
+                        let name = name?;
+                        if as_character {
+                            if let Some(character) = writer.kept_character(Some(&name)) {
+                                return Some(Who::Character(Box::new(character)));
+                            }
+                        }
+                        Some(match monster(&name) {
+                            Some(monster) => Who::Monster(monster),
+                            None => match writer.kept_character(Some(&name)) {
+                                Some(character) => Who::Character(Box::new(character)),
+                                None => Who::Other(name),
+                            },
+                        })
+                    };
+                    // Who rolls, and against whom, if the model did not say
+                    let label = text("for").unwrap_or_default();
+                    let kind_name = text("kind").unwrap_or_else(|| "check".to_string());
+                    let player = writer.kept_character(None);
+                    let (roller, against) = ghostwriter::rolls::who_rolls(
+                        &kind_name,
+                        &label,
+                        about,
+                        who(text("character"), true).or_else(|| who(text("creature"), false)),
+                        who(text("against"), true),
+                        player.as_ref(),
+                        &made,
+                    );
+                    made.push((kind_name.clone(), roller.as_ref().map(|who| who.name().to_lowercase()).unwrap_or_default()));
+                    let spell = text("spell").and_then(|name| ghostwriter::srd::spell(&name));
+                    let kind = if spell.is_some() && !matches!(Kind::from_name(&kind_name), Kind::Damage) { Kind::Spell } else { Kind::from_name(&kind_name) };
+                    let mut slot_level = roll["slot_level"].as_u64().filter(|&level| level > 0).map(|level| level.min(9) as u32);
+                    let mut extra_damage = text("extra_damage");
+                    let mut notes: Vec<String> = Vec::new();
+                    // A character's own: what the rules let them do, and the spell slot it spends
+                    let mut caster = match &roller {
+                        Some(Who::Character(character)) => Some((**character).clone()),
+                        _ => None,
+                    };
+                    let smite = kind == Kind::Attack && (roll["smite"].as_bool().unwrap_or(false) || extra_damage.as_deref().is_some_and(|extra| extra.to_lowercase().contains("smite")) || label.to_lowercase().contains("smite"));
+                    if smite {
+                        // Divine Smite: 2d8 radiant with a level 1 slot, a d8 more for each level
+                        // above (5d8 at most), a d8 more against undead or fiends
+                        let slot = slot_level.unwrap_or(1);
+                        slot_level = Some(slot);
+                        let undead = matches!(&against, Some(Who::Monster(monster)) if { let kind = monster.kind.to_lowercase(); kind.contains("undead") || kind.contains("fiend") });
+                        let dice = (1 + slot).min(5) + u32::from(undead);
+                        extra_damage = Some(format!("{dice}d8 radiant (Divine Smite)"));
+                    }
+                    // A character's roll made already in this reply is not made again (the model
+                    // asked once more to say what the dice mean may try): an attack as many times
+                    // as their Attack action allows, any other roll once
+                    if let Some(character) = caster.as_ref() {
+                        let what = match (kind, spell) {
+                            (Kind::Spell, Some(spell)) => format!("spell {}", spell.name),
+                            (Kind::Attack, _) => "attack".to_string(),
+                            (Kind::Initiative, _) => "initiative".to_string(),
+                            (Kind::DeathSave, _) => "death save".to_string(),
+                            (_, _) => format!("{kind_name} {}", text("skill").or_else(|| text("ability")).unwrap_or_default()),
+                        };
+                        let allowed = if kind == Kind::Attack { character.attacks_per_turn() } else { 1 };
+                        if coordinator::character_rolls(&character.request.name, &what) >= allowed {
+                            coordinator::character_roll_not_made(&character.request.name, &what);
+                            info!("Not rolling {}'s {} again: rolled already in this reply", character.request.name, what);
+                            continue;
+                        }
+                    }
+                    let mut refused: Option<String> = None;
+                    let mut spent = false;
+                    if let Some(character) = caster.as_mut() {
+                        if smite {
+                            let has_smite = character.class_table().and_then(|class| class.level_of("Divine Smite")).is_some_and(|at| character.request.level >= at);
+                            if !has_smite {
+                                notes.push(format!("no Divine Smite: {} is a level {} {}, and paladins smite from level 2", character.request.name, character.request.level, character.request.class));
+                                extra_damage = None;
+                                slot_level = None;
+                            } else if let Err(why) = character.spend_spell_slot(slot_level.unwrap_or(1)) {
+                                notes.push(format!("no Divine Smite: {why}"));
+                                extra_damage = None;
+                                slot_level = None;
+                            } else {
+                                spent = true;
+                                notes.push(format!("Divine Smite: a level {} slot spent", slot_level.unwrap_or(1)));
+                            }
+                        } else if let (Kind::Spell, Some(spell)) = (kind, spell) {
+                            let knows = spell.classes.iter().any(|class| character.request.class.to_lowercase().contains(&class.to_lowercase()));
+                            if !knows {
+                                notes.push(format!("{} is not a {} spell in the rules", spell.name, character.request.class));
+                            }
+                            if spell.level > 0 {
+                                let slot = slot_level.unwrap_or(spell.level).max(spell.level);
+                                // The lowest slot they have left, if not said
+                                let slot = if slot_level.is_none() { (slot..=9).find(|&level| character.spell_slots_left(level) > 0).unwrap_or(slot) } else { slot };
+                                slot_level = Some(slot);
+                                match character.spend_spell_slot(slot) {
+                                    Ok(said) => {
+                                        spent = true;
+                                        notes.push(said);
+                                    }
+                                    Err(why) => refused = Some(format!("{} cannot cast {}: {why}", character.request.name, spell.name)),
+                                }
+                            }
+                        }
+                    }
+                    if let Some(refused) = refused {
+                        lines.push(refused);
+                        continue;
+                    }
+                    let roller = match (roller, &caster) {
+                        (Some(Who::Character(_)), Some(character)) => Some(Who::Character(Box::new(character.clone()))),
+                        (roller, _) => roller,
+                    };
+                    let roller_again = roller.clone();
+                    let mut made = Roll {
+                        kind,
+                        roller,
+                        skill: text("skill").or_else(|| text("ability")).unwrap_or_default(),
+                        weapon: text("weapon").unwrap_or_default(),
+                        against,
+                        advantage: roll["advantage"].as_bool().unwrap_or(false),
+                        disadvantage: roll["disadvantage"].as_bool().unwrap_or(false),
+                        critical: roll["critical"].as_bool().unwrap_or(false),
+                        extra_damage,
+                        spell,
+                        slot_level,
+                        dice: Dice::parse(spec),
+                        target: roll["target"].as_i64().map(|target| target as i32),
+                        label,
+                    }
+                    .roll();
+                    if !notes.is_empty() {
+                        made.line.push_str(&format!(" ({})", notes.join("; ")));
+                    }
+                    // A slot spent: kept on the character
+                    if let (true, Some(character)) = (spent, caster.as_ref()) {
+                        writer.keep_character(character);
+                    }
+                    // A death save: what it means, worked out on the character and kept
+                    if kind == Kind::DeathSave {
+                        if let Some(Who::Character(character)) = &roller_again {
+                            let mut character = (**character).clone();
+                            let mut came_of_it = character.death_save(made.total as u32);
+                            if let Some(back) = writer.bring_back_if_dead(&mut character) {
+                                came_of_it = format!("{came_of_it}; {back}");
+                            }
+                            info!("{}: {}", character.request.name, came_of_it);
+                            writer.keep_character(&character);
+                            lines.push(format!("{} - {came_of_it}", made.line));
+                            continue;
+                        }
+                    }
+                    lines.push(made.line);
+                    continue;
+                }
                 let Some(dice) = Dice::parse(spec) else {
                     log::error!("roll_dice asked for dice that are not dice: {:?}", spec);
                     continue;
@@ -2070,7 +3159,7 @@ fn register_roll_dice(engine: &mut Box<dyn LLMEngine>, writer: NoteWriter) -> Re
                 };
                 if let Some(target) = roll["target"].as_i64() {
                     let made_it = rolled.total() as i64 >= target;
-                    line.push_str(&format!(" (needs {target}: {})", if made_it { "success" } else { "fail" }));
+                    line.push_str(&format!(" (needs {target}): {}", if made_it { "SUCCESS" } else { "FAILURE" }));
                 }
                 lines.push(line);
             }
@@ -2144,6 +3233,7 @@ fn register_make_character(engine: &mut Box<dyn LLMEngine>, writer: NoteWriter) 
             }
             let request = CharacterRequest {
                 name: Some(text("name")).filter(|name| !name.is_empty()).unwrap_or_else(|| "Adventurer".to_string()),
+                player: text("player"),
                 sex: text("sex"),
                 look: text("look"),
                 race: text("race"),
@@ -2167,10 +3257,76 @@ fn register_make_character(engine: &mut Box<dyn LLMEngine>, writer: NoteWriter) 
                 flaws: text("flaws"),
                 gold: arguments["gold"].as_u64().map(|gold| gold as u32),
                 scores: (given == 6 && scores.iter().all(|&score| score > 0)).then_some(scores),
+                given: ghostwriter::tabletop::ABILITIES.iter().zip(scores).filter(|(_, score)| *score > 0).map(|(ability, _)| ability.to_string()).collect(),
             };
-            let character = Character::roll(request);
+            // Someone made before, of the same name: their scores, hit points and what has
+            // happened to them are kept, never rolled again
+            let existing = writer.kept_character(Some(&request.name)).filter(|kept| kept.request.name.trim().eq_ignore_ascii_case(request.name.trim()));
+            if let Some(existing) = existing {
+                if given == 0 {
+                    info!("{} was made before: keeping their scores ({:?}), not rolling new ones", existing.request.name, existing.scores);
+                    let player = if request.player.trim().is_empty() { existing.request.player.clone() } else { request.player.clone() };
+                    let mut kept = Character::roll(CharacterRequest {
+                        player,
+                        scores: Some(existing.scores),
+                        given: ghostwriter::tabletop::ABILITIES.iter().map(|ability| ability.to_string()).collect(),
+                        level: existing.request.level.max(request.level),
+                        ..request
+                    });
+                    kept.hit_points = existing.hit_points;
+                    kept.hit_point_multiplier = existing.hit_point_multiplier;
+                    kept.rolled = existing.rolled.clone();
+                    kept.state = existing.state.clone();
+                    writer.under_house_rules(&mut kept);
+                    let draw_sheet = arguments["draw_sheet"].as_bool().unwrap_or(false);
+                    writer.write_character(&kept, arguments["near_y"].as_u64().map(|y| y as u32), true, draw_sheet, |page, near_y| {
+                        if draw_sheet {
+                            let (fit, short_by) = ghostwriter::drawn_sheet::place(&page.lines);
+                            return (ghostwriter::drawn_sheet::svg(&fit, Some(&kept)), short_by);
+                        }
+                        let tables = kept.tables();
+                        (place_tables(&tables, near_y, &page.lines).svg(), tables_shortfall_at_full_size(&tables, near_y, &page.lines))
+                    });
+                    return;
+                }
+            }
+            let mut character = if (1..6).contains(&given) {
+                // Some scores written on the sheet already: those are kept, the rest rolled
+                let rolled = Character::roll(request.clone());
+                let mut kept = rolled.scores;
+                for (ability, &score) in scores.iter().enumerate() {
+                    if score > 0 {
+                        kept[ability] = score;
+                    }
+                }
+                info!("Keeping the {} ability scores given, rolling the others: {:?}", given, kept);
+                Character { rolled: rolled.rolled, ..Character::roll(CharacterRequest { scores: Some(kept), ..request }) }
+            } else {
+                Character::roll(request)
+            };
+            // Only the class features their level gives, by the rules
+            if let Some(class) = character.class_table() {
+                let level = character.request.level;
+                let (kept, early): (Vec<String>, Vec<String>) = character.request.features.iter().cloned().partition(|feature| class.level_of(feature).is_none_or(|at| at <= level));
+                if !early.is_empty() {
+                    info!("Leaving out features the rules give only at a higher level: {:?}", early);
+                    character.request.features = kept;
+                }
+            }
+            // Written new, with the campaign's house rule: nothing on a sheet to bring up to date
+            writer.under_house_rules(&mut character);
+            character.state.sheet_out_of_date.clear();
             info!("Made a character; the ability scores rolled were {:?}: {}", character.rolled, character.summary());
-            writer.write_character(&character, arguments["near_y"].as_u64().map(|y| y as u32), true, |page, near_y| {
+            // Asked for on a sheet, on a page with next to nothing else on it: a sheet is drawn,
+            // whether or not the model said so
+            let about = text("about").to_lowercase();
+            let draw_sheet = arguments["draw_sheet"].as_bool().unwrap_or(false) || (about.contains("sheet") && writer.page_is_nearly_empty());
+            writer.write_character(&character, arguments["near_y"].as_u64().map(|y| y as u32), true, draw_sheet, |page, near_y| {
+                if draw_sheet {
+                    info!("Drawing a character sheet under the writing, with the character written into it");
+                    let (fit, short_by) = ghostwriter::drawn_sheet::place(&page.lines);
+                    return (ghostwriter::drawn_sheet::svg(&fit, Some(&character)), short_by);
+                }
                 let tables = character.tables();
                 (place_tables(&tables, near_y, &page.lines).svg(), tables_shortfall_at_full_size(&tables, near_y, &page.lines))
             });
@@ -2191,7 +3347,7 @@ fn register_fill_character_sheet(engine: &mut Box<dyn LLMEngine>, writer: NoteWr
         Box::new(move |arguments: serde_json::Value| {
             let name = arguments["name"].as_str().map(str::trim).filter(|name| !name.is_empty());
             let near_y = arguments["near_y"].as_u64().map(|y| y as u32);
-            let kept = writer.memory.as_ref().zip(ghostwriter::memory::current_place()).and_then(|(memory, place)| memory.character_anywhere(&place.notebook_id, name));
+            let kept = writer.memory.as_ref().zip(ghostwriter::memory::current_place()).and_then(|(memory, place)| memory.character(&place.owner, name));
             let Some(character) = kept.and_then(|kept| serde_json::from_value::<Character>(kept).ok()) else {
                 info!("No character {:?} kept in this notebook to fill the sheet with", name);
                 let text = "I have no character of that name in this notebook yet: ask me to make one (with the stats you have), then to fill in the sheet.";
@@ -2201,10 +3357,1023 @@ fn register_fill_character_sheet(engine: &mut Box<dyn LLMEngine>, writer: NoteWr
                 });
                 return;
             };
-            info!("Filling in the official sheet with {}", character.request.name);
-            writer.write_character(&character, near_y, false, |page, near_y| {
+            info!("Filling in the character sheet with {}", character.request.name);
+            writer.write_character(&character, near_y, false, false, |page, near_y| {
                 let text = "To fill it in, open page 1 of the D&D 5e Character Sheet so the whole page shows, and ask again.";
                 (place_note(NoteKind::Answer, text, near_y, &page.lines).svg(), note_shortfall_at_full_size(NoteKind::Answer, text, near_y, &page.lines))
+            });
+        }),
+    );
+    Ok(())
+}
+
+/// The draw_character_sheet tool: a character sheet drawn on the page, under the writing (the
+/// page is made longer for it if need be), empty or with a character made before written into
+/// it. The page is kept as the notebook's character sheet.
+fn register_draw_character_sheet(engine: &mut Box<dyn LLMEngine>, writer: NoteWriter) -> Result<()> {
+    use ghostwriter::tabletop::Character;
+
+    engine.register_tool(
+        "draw_character_sheet",
+        serde_json::from_str::<serde_json::Value>(&load_config("tool_draw_character_sheet.json")?)?,
+        Box::new(move |arguments: serde_json::Value| {
+            let name = arguments["name"].as_str().map(str::trim).filter(|name| !name.is_empty());
+            let near_y = arguments["near_y"].as_u64().map(|y| y as u32);
+            let character = name.and_then(|name| {
+                let kept = writer.memory.as_ref().zip(ghostwriter::memory::current_place()).and_then(|(memory, place)| memory.character(&place.owner, Some(name)));
+                kept.and_then(|kept| serde_json::from_value::<Character>(kept).ok())
+            });
+            if let Some(character) = character {
+                info!("Drawing a character sheet with {} written into it", character.request.name);
+                writer.write_character(&character, near_y, false, true, |page, _| {
+                    let (fit, short_by) = ghostwriter::drawn_sheet::place(&page.lines);
+                    (ghostwriter::drawn_sheet::svg(&fit, Some(&character)), short_by)
+                });
+                return;
+            }
+            if writer.find_sheet().is_some() {
+                info!("Not drawing a character sheet: there is one on the screen already");
+                let text = "There is a character sheet on this page already.";
+                write_answer(&writer, "answer", "draw a character sheet", text, None, near_y);
+                return;
+            }
+            if let Some(name) = name {
+                info!("No character {:?} kept to write into the sheet: drawing it empty", name);
+            }
+            info!("Drawing an empty character sheet under the writing");
+            let written = Written { kind: "answer", about: "a character sheet", wrote: "An empty character sheet, drawn on the page".to_string() };
+            let wrote = writer.write_sheet(written, |page, _| {
+                let (fit, short_by) = ghostwriter::drawn_sheet::place(&page.lines);
+                (ghostwriter::drawn_sheet::svg(&fit, None), short_by)
+            });
+            if wrote {
+                // The page is the notebook's character sheet from now on
+                writer.look_again();
+                if let Err(e) = writer.save_sheet() {
+                    log::error!("Could not keep the page as the character sheet: {}", e);
+                }
+            }
+        }),
+    );
+    Ok(())
+}
+
+/// The update_character tool: what happened to a character (damage, healing, rest, experience,
+/// money, gear), the sums done here, kept, and the sheet rewritten where it changed
+fn register_update_character(engine: &mut Box<dyn LLMEngine>, writer: NoteWriter) -> Result<()> {
+    use ghostwriter::play::{parse_price, Change, Deal, Rest, COINS};
+
+    engine.register_tool(
+        "update_character",
+        serde_json::from_str::<serde_json::Value>(&load_config("tool_update_character.json")?)?,
+        Box::new(move |arguments: serde_json::Value| {
+            let number = |name: &str| arguments[name].as_i64().unwrap_or(0) as i32;
+            let list = |name: &str| -> Vec<String> {
+                arguments[name].as_array().map(|items| items.iter().filter_map(|item| item.as_str()).map(|item| item.trim().to_string()).filter(|item| !item.is_empty()).collect()).unwrap_or_default()
+            };
+            let deals = |name: &str| -> Vec<Deal> {
+                arguments[name]
+                    .as_array()
+                    .map(|deals| {
+                        deals
+                            .iter()
+                            .filter_map(|deal| {
+                                let item = deal["item"].as_str().or(deal.as_str())?.trim().to_string();
+                                let price = deal["price"].as_str().and_then(parse_price).or_else(|| deal["price"].as_f64().map(|gold| (gold * 100.0).round() as u32));
+                                (!item.is_empty()).then_some(Deal { item, price })
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            };
+            let mut coins = [0i32; 5];
+            for (index, (name, _)) in COINS.iter().enumerate() {
+                coins[index] = arguments["coins"][*name].as_i64().unwrap_or(0) as i32;
+            }
+            let change = Change {
+                damage: number("damage").max(0),
+                healing: number("healing").max(0),
+                temporary_hit_points: arguments["temporary_hit_points"].as_i64().map(|temporary| temporary as i32),
+                experience: number("experience").max(0) as u32,
+                coins,
+                bought: deals("bought"),
+                sold: deals("sold"),
+                items_gained: list("items_gained"),
+                items_lost: list("items_lost"),
+                rest: match arguments["rest"].as_str().map(str::to_ascii_lowercase).as_deref() {
+                    Some("short") => Some(Rest::Short),
+                    Some("long") => Some(Rest::Long),
+                    _ => None,
+                },
+                hit_dice_spent: number("hit_dice_spent").max(0) as u32,
+                shop: arguments["shop"].as_str().map(str::trim).filter(|shop| !shop.is_empty()).and_then(|shop| kept_shop(&writer, shop)),
+                stolen: with_world(&writer, |world| world.standing.stolen.clone()),
+                today: today(&writer),
+                invest: (arguments["invest_gp"].as_u64().unwrap_or(0).min(1_000_000) * 100) as u32,
+                repairs: list("repairs"),
+                damaged: arguments["damaged"]
+                    .as_array()
+                    .map(|damaged| damaged.iter().filter_map(|item| Some((item["item"].as_str()?.trim().to_string(), item["condition"].as_u64().unwrap_or(50).min(100) as u32))).collect())
+                    .unwrap_or_default(),
+                critical: arguments["critical"].as_bool().unwrap_or(false),
+                stabilised: arguments["stabilised"].as_bool().unwrap_or(false),
+                spell_slot: arguments["spell_slot"].as_u64().filter(|&level| level > 0).map(|level| level.min(9) as u32),
+            };
+            let name = arguments["name"].as_str().map(str::trim).filter(|name| !name.is_empty());
+            let about = arguments["about"].as_str().unwrap_or("what happened");
+            let text = arguments["text"].as_str().unwrap_or("");
+            let near_y = arguments["near_y"].as_u64().map(|y| y as u32);
+            let shops_writer = writer.clone();
+            writer.change_character(name, about, text, near_y, |character| {
+                let (done, shop_after) = character.apply_at(&change);
+                if let Some(shop_after) = shop_after {
+                    with_shops(&shops_writer, |shops| {
+                        if let Some(shop) = ghostwriter::play::find_shop(shops, &shop_after.name) {
+                            *shop = shop_after;
+                        }
+                    });
+                }
+                // Stolen things sold or lost are no longer carried
+                let gear = character.request.equipment.clone();
+                with_world(&shops_writer, |world| world.standing.forget_gone_stolen(&gear));
+                let hours = match change.rest {
+                    Some(Rest::Short) => 1,
+                    Some(Rest::Long) => 8,
+                    None => 0,
+                };
+                let clock = if hours > 0 { pass_hours(&shops_writer, hours) } else { None };
+                let mut done = done;
+                if let Some(clock) = clock {
+                    done.push(format!("it is {}", clock.text()));
+                }
+                let mut done = if done.is_empty() { "nothing changed".to_string() } else { done.join("; ") };
+                done.push_str(&format!(" - HP {}/{}, {}", character.hit_points_now(), character.hit_points, character.coins_text()));
+                if character.levels_due() > 0 {
+                    done.push_str(&format!("; enough XP for level {}", character.request.level + 1));
+                }
+                Ok(done)
+            });
+        }),
+    );
+    Ok(())
+}
+
+/// The level_up tool: a character goes up a level with the player's choices
+fn register_level_up(engine: &mut Box<dyn LLMEngine>, writer: NoteWriter) -> Result<()> {
+    use ghostwriter::play::LevelUp;
+
+    engine.register_tool(
+        "level_up",
+        serde_json::from_str::<serde_json::Value>(&load_config("tool_level_up.json")?)?,
+        Box::new(move |arguments: serde_json::Value| {
+            let choices = LevelUp {
+                increases: arguments["ability_increases"]
+                    .as_array()
+                    .map(|increases| increases.iter().filter_map(|increase| Some((increase["ability"].as_str()?.to_string(), increase["amount"].as_u64()? as u32))).collect())
+                    .unwrap_or_default(),
+                feat: arguments["feat"].as_str().unwrap_or("").to_string(),
+                features: arguments["features"].as_array().map(|features| features.iter().filter_map(|feature| feature.as_str()).map(str::to_string).collect()).unwrap_or_default(),
+                subclass: arguments["subclass"].as_str().unwrap_or("").to_string(),
+                average_hit_points: arguments["hit_points"].as_str().is_some_and(|how| how.eq_ignore_ascii_case("average")),
+            };
+            let name = arguments["name"].as_str().map(str::trim).filter(|name| !name.is_empty());
+            let text = arguments["text"].as_str().unwrap_or("");
+            let near_y = arguments["near_y"].as_u64().map(|y| y as u32);
+            writer.change_character(name, "level up", text, near_y, |character| character.level_up(&choices));
+        }),
+    );
+    Ok(())
+}
+
+/// The house_rules tool: the campaign's house rules changed (the characters' hit points
+/// multiplied), and every character it keeps changed with them
+fn register_house_rules(engine: &mut Box<dyn LLMEngine>, writer: NoteWriter) -> Result<()> {
+    engine.register_tool(
+        "house_rules",
+        serde_json::from_str::<serde_json::Value>(&load_config("tool_house_rules.json")?)?,
+        Box::new(move |arguments: serde_json::Value| {
+            let text = arguments["text"].as_str().unwrap_or("");
+            let near_y = arguments["near_y"].as_u64().map(|y| y as u32);
+            let Some((memory, place)) = writer.memory.as_ref().zip(ghostwriter::memory::current_place()) else {
+                write_answer(&writer, "answer", "house rules", text.trim(), None, near_y);
+                return;
+            };
+            let mut rules = memory.house_rules(&place.owner);
+            let multiplier = arguments["hit_point_multiplier"].as_i64().unwrap_or(rules.hit_point_multiplier as i64).clamp(1, 20) as i32;
+            rules.hit_point_multiplier = multiplier;
+            if let Err(e) = memory.save_house_rules(&place.owner, &rules) {
+                log::error!("Could not keep the house rules: {}", e);
+            }
+            info!("House rules: characters have {}x the rules' hit points", multiplier);
+            let names: Vec<String> = memory.all_characters(&place.owner).iter().filter_map(|character| character["request"]["name"].as_str().map(str::to_string)).collect();
+            if names.is_empty() {
+                write_answer(&writer, "answer", "house rules", text.trim(), None, near_y);
+                return;
+            }
+            for (index, name) in names.iter().enumerate() {
+                let text = if index == 0 { text } else { "" };
+                writer.change_character(Some(name), "house rules", text, near_y, |character| {
+                    character.with_hit_point_multiplier(multiplier);
+                    Ok(format!("{}: {} hit points ({}x)", character.request.name, character.hit_points, multiplier))
+                });
+            }
+        }),
+    );
+    Ok(())
+}
+
+/// The draw_progression tool: a character's class path from level 1 to 20, as a skill tree to
+/// tick off, drawn under the writing at full size (the page scrolled on as need be)
+fn register_draw_progression(engine: &mut Box<dyn LLMEngine>, writer: NoteWriter) -> Result<()> {
+    engine.register_tool(
+        "draw_progression",
+        serde_json::from_str::<serde_json::Value>(&load_config("tool_draw_progression.json")?)?,
+        Box::new(move |arguments: serde_json::Value| {
+            let name = arguments["name"].as_str().map(str::trim).filter(|name| !name.is_empty());
+            let character = writer.kept_character(name);
+            let class = arguments["class"].as_str().and_then(ghostwriter::srd::class).or_else(|| character.as_ref().and_then(|character| character.class_table()));
+            let Some(class) = class else {
+                write_answer(&writer, "answer", "level path", "Which class? I can draw the path of any class in the rules: barbarian, bard, cleric, druid, fighter, monk, paladin, ranger, rogue, sorcerer, warlock or wizard.", None, None);
+                return;
+            };
+            if let Err(why) = writer.draw_progression(character.as_ref(), class) {
+                log::error!("Could not draw the level path: {}", why);
+            }
+        }),
+    );
+    Ok(())
+}
+
+/// The look_up tool: a spell, monster, feature, condition, item, magic item or rules section,
+/// as the rules have it, for the model to answer with (it is asked once more, with it)
+fn register_look_up(engine: &mut Box<dyn LLMEngine>) -> Result<()> {
+    engine.register_tool(
+        "look_up",
+        serde_json::from_str::<serde_json::Value>(&load_config("tool_look_up.json")?)?,
+        Box::new(move |arguments: serde_json::Value| {
+            let kind = arguments["kind"].as_str().unwrap_or("");
+            let names: Vec<String> = match &arguments["names"] {
+                serde_json::Value::Array(names) => names.iter().filter_map(|name| name.as_str().map(str::to_string)).collect(),
+                _ => arguments["name"].as_str().map(|name| vec![name.to_string()]).unwrap_or_default(),
+            };
+            for name in names.iter().take(4) {
+                let found = ghostwriter::srd::look_up(kind, name, 2500).unwrap_or_else(|| format!("{name}: nothing of that name in the rules (the System Reference Document) - it may be from another book: use what you know of it, and say it is not from the rules"));
+                info!("Looked up {:?} {:?}: {}", kind, name, found.lines().next().unwrap_or(""));
+                coordinator::looked_up(found);
+            }
+        }),
+    );
+    Ok(())
+}
+
+/// The travel tool: towns reached, their wells drunk from (where the dead come back, and once a
+/// day a full heal), their waystones touched and travelled by
+fn register_travel(engine: &mut Box<dyn LLMEngine>, writer: NoteWriter) -> Result<()> {
+    engine.register_tool(
+        "travel",
+        serde_json::from_str::<serde_json::Value>(&load_config("tool_travel.json")?)?,
+        Box::new(move |arguments: serde_json::Value| {
+            let text = arguments["text"].as_str().unwrap_or("");
+            let near_y = arguments["near_y"].as_u64().map(|y| y as u32);
+            let action = arguments["action"].as_str().unwrap_or("").trim().to_ascii_lowercase();
+            let town = arguments["town"].as_str().map(str::trim).filter(|town| !town.is_empty());
+            let name = arguments["name"].as_str().map(str::trim).filter(|name| !name.is_empty());
+            let Some((memory, place)) = writer.memory.as_ref().zip(ghostwriter::memory::current_place()) else {
+                write_answer(&writer, "answer", "travel", text.trim(), None, near_y);
+                return;
+            };
+            let mut travel = memory.travel(&place.owner);
+            let today = memory.clock(&place.owner).day;
+            // What happened to the towns, and what the character has to do with it (a heal, a fee)
+            let outcome: Result<String, String> = match action.as_str() {
+                "arrive" => town.map(|town| travel.arrive(town)).ok_or_else(|| "arrive: which town?".to_string()),
+                "touch_waystone" | "waystone_touch" | "touch" => travel.touch_waystone(town),
+                "drink" | "well" => match travel.drink(town, today) {
+                    Ok((said, heals)) => {
+                        let kept = memory.save_travel(&place.owner, &travel);
+                        if let Err(e) = kept {
+                            log::error!("Could not keep the towns: {}", e);
+                        }
+                        if heals {
+                            writer.change_character(name, "the well", text, near_y, |character| {
+                                let done = character.apply(&ghostwriter::play::Change { rest: Some(ghostwriter::play::Rest::Long), ..Default::default() });
+                                Ok(format!("{said}; {}", done.join("; ")))
+                            });
+                        } else {
+                            write_answer(&writer, "answer", "the well", &format!("{}{}({said})", text.trim(), if text.trim().is_empty() { "" } else { "\n" }), None, near_y);
+                        }
+                        return;
+                    }
+                    Err(why) => Err(why),
+                },
+                "waystone" | "go" | "travel" => {
+                    let Some(to) = town else {
+                        write_answer(&writer, "answer", "the waystone", text.trim(), None, near_y);
+                        return;
+                    };
+                    let mut said: Result<String, String> = Err(String::new());
+                    let to = to.to_string();
+                    let travel_cell = std::cell::RefCell::new(&mut travel);
+                    writer.change_character(name, "the waystone", text, near_y, |character| {
+                        said = travel_cell.borrow_mut().go_by_waystone(&to, character);
+                        said.clone()
+                    });
+                    if let Err(e) = memory.save_travel(&place.owner, &travel) {
+                        log::error!("Could not keep the towns: {}", e);
+                    }
+                    return;
+                }
+                _ => Err(format!("travel: arrive, drink, touch_waystone or waystone, not {action:?}")),
+            };
+            match outcome {
+                Ok(said) => {
+                    info!("Travel: {}", said);
+                    if let Err(e) = memory.save_travel(&place.owner, &travel) {
+                        log::error!("Could not keep the towns: {}", e);
+                    }
+                    let reply = format!("{}{}({said})", text.trim(), if text.trim().is_empty() { "" } else { "\n" });
+                    write_answer(&writer, "answer", "travel", &reply, None, near_y);
+                }
+                Err(why) => {
+                    info!("Travel: {}", why);
+                    let reply = format!("{}{}({why})", text.trim(), if text.trim().is_empty() { "" } else { "\n" });
+                    write_answer(&writer, "answer", "travel", &reply, None, near_y);
+                }
+            }
+        }),
+    );
+    Ok(())
+}
+
+/// The update_sheet tool: the character sheet on the screen brought up to date
+fn register_update_sheet(engine: &mut Box<dyn LLMEngine>, writer: NoteWriter) -> Result<()> {
+    engine.register_tool(
+        "update_sheet",
+        serde_json::from_str::<serde_json::Value>(&load_config("tool_update_sheet.json")?)?,
+        Box::new(move |arguments: serde_json::Value| {
+            let name = arguments["name"].as_str().map(str::trim).filter(|name| !name.is_empty());
+            let Some(mut character) = writer.kept_character(name) else {
+                info!("No character {:?} kept in this notebook to bring the sheet up to date for", name);
+                coordinator::stayed_quiet();
+                return;
+            };
+            // Boxes asked for by name are written again, changed or not (a box written wrongly)
+            let asked: Vec<String> = arguments["boxes"].as_array().map(|boxes| boxes.iter().filter_map(|word| word.as_str().map(str::to_string)).collect()).unwrap_or_default();
+            if !asked.is_empty() {
+                let drawn = writer.find_sheet().is_some_and(|(fit, _)| fit.drawn);
+                for field in ghostwriter::official_sheet::boxes_named(&asked, drawn) {
+                    if !character.state.sheet_out_of_date.contains(&field) {
+                        character.state.sheet_out_of_date.push(field);
+                    }
+                }
+            }
+            if character.state.sheet_out_of_date.is_empty() {
+                info!("{}'s sheet is up to date already", character.request.name);
+                let text = arguments["text"].as_str().map(str::trim).filter(|text| !text.is_empty()).map(str::to_string).unwrap_or_else(|| format!("{}'s sheet is up to date already: nothing has changed since it was written. Ask for a box by name (AC, hit points, money...) to have it written again.", character.request.name));
+                write_answer(&writer, "answer", "the character sheet", &text, None, arguments["near_y"].as_u64().map(|y| y as u32));
+                return;
+            }
+            if !writer.bring_sheet_up_to_date(&mut character) {
+                info!("{}'s sheet is not on the screen: {:?} to be written when it is", character.request.name, character.state.sheet_out_of_date);
+                writer.keep_character(&character);
+                let text = format!("{}'s character sheet is not on the screen here: those boxes will be written again when you next ask on the sheet's page.", character.request.name);
+                write_answer(&writer, "answer", "the character sheet", &text, None, arguments["near_y"].as_u64().map(|y| y as u32));
+            }
+        }),
+    );
+    Ok(())
+}
+
+/// A shop's details, as the model gives them: its kind, quality, region, group, faction and
+/// hours (a new shop is in the region the party is in, if not said)
+fn set_shop_details(shop: &mut ghostwriter::play::Shop, arguments: &serde_json::Value, here: &str) {
+    let text = |field: &str| arguments[field].as_str().map(str::trim).filter(|value| !value.is_empty()).map(str::to_string);
+    if let Some(kind) = text("kind") {
+        shop.kind = kind;
+    }
+    if let Some(quality) = arguments["quality"].as_u64() {
+        shop.quality = quality.clamp(1, 5) as u32;
+    }
+    if let Some(region) = text("region") {
+        shop.region = region;
+    } else if shop.region.is_empty() && !here.is_empty() {
+        shop.region = here.to_string();
+    }
+    if let Some(group) = text("group") {
+        shop.group = group.to_lowercase();
+    }
+    if let Some(faction) = text("faction") {
+        shop.faction = faction;
+    }
+    if let (Some(from), Some(to)) = (arguments["opens"].as_u64(), arguments["closes"].as_u64()) {
+        shop.hours = Some((from.min(23) as u32, to.min(24) as u32));
+    }
+    if arguments["open_all_hours"].as_bool() == Some(true) {
+        shop.hours = None;
+    }
+}
+
+/// The shops met in the open notebook or campaign: changed by `change`, and kept again
+fn with_shops<R>(writer: &NoteWriter, change: impl FnOnce(&mut Vec<ghostwriter::play::Shop>) -> R) -> R {
+    let place = writer.memory.as_ref().zip(ghostwriter::memory::current_place());
+    let mut shops = place.as_ref().map(|(memory, place)| memory.shops_today(&place.owner)).unwrap_or_default();
+    let result = change(&mut shops);
+    if let Some((memory, place)) = place {
+        if let Err(e) = memory.save_shops(&place.owner, &shops) {
+            log::error!("Could not keep the shops: {}", e);
+        }
+    }
+    result
+}
+
+/// The shop of this name met before, as it is now
+fn kept_shop(writer: &NoteWriter, name: &str) -> Option<ghostwriter::play::Shop> {
+    let (memory, place) = writer.memory.as_ref().zip(ghostwriter::memory::current_place())?;
+    let mut shops = memory.shops_today(&place.owner);
+    ghostwriter::play::find_shop(&mut shops, name).cloned()
+}
+
+/// The world of the open notebook or campaign: its standing, bank and calendar
+struct World {
+    standing: ghostwriter::world::Standing,
+    bank: ghostwriter::world::Bank,
+    calendar: ghostwriter::world::Calendar,
+}
+
+/// The world, changed by `change`, and kept again
+fn with_world<R>(writer: &NoteWriter, change: impl FnOnce(&mut World) -> R) -> R {
+    let place = writer.memory.as_ref().zip(ghostwriter::memory::current_place());
+    let mut world = match &place {
+        Some((memory, place)) => World { standing: memory.standing(&place.owner), bank: memory.bank(&place.owner), calendar: memory.calendar(&place.owner) },
+        None => World { standing: Default::default(), bank: Default::default(), calendar: Default::default() },
+    };
+    let before = (world.standing.clone(), world.bank.clone(), world.calendar.clone());
+    let result = change(&mut world);
+    if let Some((memory, place)) = place {
+        let kept = [
+            (world.standing != before.0).then(|| memory.save_standing(&place.owner, &world.standing)),
+            (world.bank != before.1).then(|| memory.save_bank(&place.owner, &world.bank)),
+            (world.calendar != before.2).then(|| memory.save_calendar(&place.owner, &world.calendar)),
+        ];
+        for result in kept.into_iter().flatten() {
+            if let Err(e) = result {
+                log::error!("Could not keep the world: {}", e);
+            }
+        }
+    }
+    result
+}
+
+/// The time in the game, moved on so many hours: kept, and said. Loans fall due as it passes.
+fn pass_hours(writer: &NoteWriter, hours: u32) -> Option<ghostwriter::play::GameClock> {
+    let (memory, place) = writer.memory.as_ref().zip(ghostwriter::memory::current_place())?;
+    let mut clock = memory.clock(&place.owner);
+    clock.advance(hours);
+    if let Err(e) = memory.save_clock(&place.owner, &clock) {
+        log::error!("Could not keep the time: {}", e);
+    }
+    info!("Time passes: {} hours; it is {}", hours, clock.text());
+    let defaulted = with_world(writer, |world| world.bank.default_overdue(&mut world.standing, clock.day));
+    for line in defaulted {
+        info!("{}", line);
+        if let Err(e) = memory.remember(&place, "answer", "a loan fell due", &line) {
+            log::error!("Could not remember it: {}", e);
+        }
+    }
+    Some(clock)
+}
+
+/// The today of the game, in the open notebook or campaign
+fn today(writer: &NoteWriter) -> u32 {
+    writer.memory.as_ref().zip(ghostwriter::memory::current_place()).map(|(memory, place)| memory.clock(&place.owner).day).unwrap_or(1)
+}
+
+/// The pass_time tool: time goes by in the game (travel, waiting, a night's sleep without a
+/// rest's healing); shops whose day has come restock
+fn register_pass_time(engine: &mut Box<dyn LLMEngine>, writer: NoteWriter) -> Result<()> {
+    engine.register_tool(
+        "pass_time",
+        serde_json::from_str::<serde_json::Value>(&load_config("tool_pass_time.json")?)?,
+        Box::new(move |arguments: serde_json::Value| {
+            let hours = arguments["hours"].as_u64().unwrap_or(0) + arguments["days"].as_u64().unwrap_or(0) * 24;
+            let hours = hours.min(24 * 365) as u32;
+            let text = arguments["text"].as_str().unwrap_or("").trim().to_string();
+            let near_y = arguments["near_y"].as_u64().map(|y| y as u32);
+            let before: Vec<(String, u32)> = with_shops(&writer, |shops| shops.iter().map(|shop| (shop.name.clone(), shop.restocked_on)).collect());
+            let clock = if hours > 0 { pass_hours(&writer, hours) } else { None };
+            // Shops restock as they are looked at: which did now
+            let restocked: Vec<String> = with_shops(&writer, |shops| {
+                shops.iter().filter(|shop| before.iter().any(|(name, on)| *name == shop.name && *on != shop.restocked_on)).map(|shop| shop.name.clone()).collect()
+            });
+            let mut said = Vec::new();
+            if let Some(clock) = clock {
+                said.push(format!("It is now {}", clock.text()));
+            }
+            if !restocked.is_empty() {
+                said.push(format!("new stock at {}", restocked.join(", ")));
+            }
+            let reply = if said.is_empty() { text } else { format!("{}{}({}.)", text, if text.is_empty() { "" } else { "\n" }, said.join("; ")) };
+            if reply.is_empty() {
+                coordinator::stayed_quiet();
+            } else {
+                write_answer(&writer, "answer", "time passes", &reply, None, near_y);
+            }
+        }),
+    );
+    Ok(())
+}
+
+/// The show_shop tool: a shop's stock as a table, at its prices for the party (the base price
+/// from the rules or the shop, as the seller stands with them, less any sale); the shop, its
+/// stock and standing kept, for buying and for next time
+fn register_show_shop(engine: &mut Box<dyn LLMEngine>, writer: NoteWriter) -> Result<()> {
+    use ghostwriter::note_layout::{place_tables, tables_shortfall_at_full_size, Table};
+    use ghostwriter::play::{find_shop, parse_price, price_text, rules_price, Shop, StockItem, MOST_STANDING};
+
+    engine.register_tool(
+        "show_shop",
+        serde_json::from_str::<serde_json::Value>(&load_config("tool_show_shop.json")?)?,
+        Box::new(move |arguments: serde_json::Value| {
+            let name = arguments["shop"].as_str().map(str::trim).filter(|shop| !shop.is_empty()).unwrap_or("For sale").to_string();
+            let near_y = arguments["near_y"].as_u64().map(|y| y as u32);
+            let stock: Vec<StockItem> = arguments["items"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+                .iter()
+                .take(16)
+                .filter_map(|item| {
+                    let item_name = item["name"].as_str().or(item.as_str()).map(str::trim).filter(|name| !name.is_empty())?.to_string();
+                    let base = rules_price(&item_name).or_else(|| item["price"].as_str().and_then(parse_price)).or_else(|| item["price"].as_f64().map(|gold| (gold * 100.0).round() as u32))?;
+                    let count = item["count"].as_u64().map(|count| count.min(999) as u32);
+                    Some(StockItem { item: item_name, base, note: item["note"].as_str().unwrap_or("").trim().to_string(), sale: item["sale_percent"].as_u64().unwrap_or(0).min(90) as u32, count, full: count, service: item["service"].as_bool().unwrap_or(false) })
+                })
+                .collect();
+            let today_now = today(&writer);
+            let here = with_world(&writer, |world| world.standing.here.clone());
+            let shop = with_shops(&writer, |shops| {
+                if find_shop(shops, &name).is_none() {
+                    // Met for the first time: how they take to the party, as the story has it
+                    let standing = |field: &str| arguments[field].as_i64().unwrap_or(0).clamp(-MOST_STANDING as i64, MOST_STANDING as i64) as i32;
+                    shops.push(Shop { name: name.clone(), reputation: standing("reputation"), liking: standing("liking"), ..Default::default() });
+                }
+                let shop = find_shop(shops, &name).expect("just added");
+                if let Some(seller) = arguments["seller"].as_str().map(str::trim).filter(|seller| !seller.is_empty()) {
+                    shop.seller = seller.to_string();
+                }
+                if !stock.is_empty() {
+                    shop.stock = stock.clone();
+                }
+                if let Some(days) = arguments["restock_days"].as_u64().filter(|days| *days > 0) {
+                    shop.restock_days = days.min(365) as u32;
+                }
+                set_shop_details(shop, &arguments, &here);
+                if let Some(gold) = arguments["purse_gp"].as_u64() {
+                    let copper = (gold.min(1_000_000) * 100) as u32;
+                    shop.purse = Some(copper);
+                    shop.purse_full = Some(copper);
+                }
+                shop.restock_if_due(today_now);
+                shop.clone()
+            });
+            // As the world has it today: its terms with the party
+            let shop = kept_shop(&writer, &shop.name).unwrap_or(shop);
+            if shop.stock.is_empty() {
+                log::error!("show_shop called with nothing for sale");
+                coordinator::stayed_quiet();
+                return;
+            }
+            let rows: Vec<Vec<String>> = shop
+                .stock
+                .iter()
+                .map(|stocked| {
+                    let mut note = stocked.note.clone();
+                    match stocked.count {
+                        Some(0) => note = format!("sold out{}", if note.is_empty() { String::new() } else { format!(", {note}") }),
+                        Some(count) if count <= 3 => note = format!("{count} left{}", if note.is_empty() { String::new() } else { format!(", {note}") }),
+                        _ => {}
+                    }
+                    if stocked.sale > 0 {
+                        note = format!("SALE {}% off{}", stocked.sale, if note.is_empty() { String::new() } else { format!(", {note}") });
+                    }
+                    vec![stocked.item.clone(), price_text(shop.price_of(stocked)), note]
+                })
+                .collect();
+            let with_notes = rows.iter().any(|row| !row[2].is_empty());
+            let headers: Vec<String> = if with_notes { vec!["Item".into(), "Price".into(), "".into()] } else { vec!["Item".into(), "Price".into()] };
+            let rows: Vec<Vec<String>> = if with_notes { rows } else { rows.into_iter().map(|mut row| { row.truncate(2); row }).collect() };
+            // The seller by name only (the model may describe them at length), and any discount
+            let seller: String = shop.seller.split([',', '(', ';']).next().unwrap_or("").trim().chars().take(24).collect();
+            let who = if seller.is_empty() || shop.name.contains(&seller) { String::new() } else { format!(" - {seller}") };
+            let prices = shop.price_change_text();
+            let mut title = if prices == "usual prices" { format!("{}{who}", shop.name) } else { format!("{}{who}: {prices}", shop.name) };
+            if let Some(why) = shop.terms.closed.as_ref().or(shop.terms.refuses.as_ref()) {
+                title = format!("{title} ({})", why.split(':').next().unwrap_or(why));
+            }
+            info!("A shop: {}; {} things for sale", title, rows.len());
+            let tables = vec![Table::new(Some(&title), &headers, &rows)];
+            let written = Written { kind: "shop", about: &shop.name, wrote: shop.for_prompt() };
+            let wrote = writer.write(written, |page, scrolled_by| {
+                let near_y = scrolled(near_y, scrolled_by);
+                (place_tables(&tables, near_y, &page.lines).svg(), tables_shortfall_at_full_size(&tables, near_y, &page.lines))
+            });
+            if wrote {
+                writer.look_again();
+            }
+        }),
+    );
+    Ok(())
+}
+
+/// The update_shop tool: how a shop or trader stands with the party changes (reputation,
+/// liking), things go on sale or come off it, new stock comes in or sells out
+fn register_update_shop(engine: &mut Box<dyn LLMEngine>, writer: NoteWriter) -> Result<()> {
+    use ghostwriter::play::{find_shop, parse_price, rules_price, StockItem};
+
+    engine.register_tool(
+        "update_shop",
+        serde_json::from_str::<serde_json::Value>(&load_config("tool_update_shop.json")?)?,
+        Box::new(move |arguments: serde_json::Value| {
+            let name = arguments["shop"].as_str().unwrap_or("").trim().to_string();
+            let text = arguments["text"].as_str().unwrap_or("").trim().to_string();
+            let near_y = arguments["near_y"].as_u64().map(|y| y as u32);
+            let reason = arguments["reason"].as_str().unwrap_or("").trim().to_string();
+            let today_now = today(&writer);
+            let change = |field: &str| arguments[field].as_i64().unwrap_or(0).clamp(-10, 10) as i32;
+            let names = |field: &str| -> Vec<String> { arguments[field].as_array().map(|items| items.iter().filter_map(|item| item.as_str().or(item["item"].as_str()).map(str::to_string)).collect()).unwrap_or_default() };
+            let done = with_shops(&writer, |shops| {
+                let shop = find_shop(shops, &name)?;
+                let mut done = Vec::new();
+                let (reputation, liking) = (change("reputation"), change("liking"));
+                if reputation != 0 || liking != 0 {
+                    shop.change_standing(reputation, liking);
+                    done.push(format!("{} is {} now: {}", if shop.seller.is_empty() { shop.name.clone() } else { shop.seller.clone() }, shop.mood(), shop.price_change_text()));
+                }
+                for sale in arguments["on_sale"].as_array().cloned().unwrap_or_default() {
+                    let (Some(item), Some(percent)) = (sale["item"].as_str(), sale["percent"].as_u64()) else { continue };
+                    let percent = percent.clamp(1, 90) as u32;
+                    if let Some(stocked) = shop.stocked_mut(item) {
+                        stocked.sale = percent;
+                        done.push(format!("{} on sale, {percent}% off", stocked.item));
+                    }
+                }
+                for item in names("sale_over") {
+                    if let Some(stocked) = shop.stocked_mut(&item) {
+                        stocked.sale = 0;
+                        done.push(format!("{} back to its usual price", stocked.item));
+                    }
+                }
+                for item in arguments["new_stock"].as_array().cloned().unwrap_or_default() {
+                    let Some(item_name) = item["name"].as_str().or(item.as_str()).map(str::trim).filter(|name| !name.is_empty()) else { continue };
+                    let Some(base) = rules_price(item_name).or_else(|| item["price"].as_str().and_then(parse_price)) else { continue };
+                    shop.stock.retain(|stocked| !stocked.item.eq_ignore_ascii_case(item_name));
+                    let count = item["count"].as_u64().map(|count| count.min(999) as u32);
+                    shop.stock.push(StockItem { item: item_name.to_string(), base, note: item["note"].as_str().unwrap_or("").to_string(), sale: item["sale_percent"].as_u64().unwrap_or(0).min(90) as u32, count, full: count, service: item["service"].as_bool().unwrap_or(false) });
+                    done.push(format!("{item_name} in stock"));
+                }
+                if let Some(days) = arguments["restock_days"].as_u64().filter(|days| *days > 0) {
+                    shop.restock_days = days.min(365) as u32;
+                    done.push(format!("restocks every {days} days"));
+                }
+                set_shop_details(shop, &arguments, "");
+                if let Some(gold) = arguments["purse_gp"].as_u64() {
+                    let copper = (gold.min(1_000_000) * 100) as u32;
+                    shop.purse = Some(copper);
+                    shop.purse_full = Some(copper);
+                    done.push(format!("has {gold} gp to buy with"));
+                }
+                if arguments["restock_now"].as_bool() == Some(true) {
+                    for stocked in &mut shop.stock {
+                        if stocked.full.is_some() {
+                            stocked.count = stocked.full;
+                        }
+                    }
+                    shop.purse = shop.purse_full.or(shop.purse);
+                    shop.restocked_on = today_now;
+                    done.push("restocked".to_string());
+                }
+                for item in names("sold_out") {
+                    let before = shop.stock.len();
+                    let wanted = item.to_lowercase();
+                    shop.stock.retain(|stocked| !stocked.item.to_lowercase().contains(&wanted));
+                    if shop.stock.len() < before {
+                        done.push(format!("no more {item}"));
+                    }
+                }
+                Some(done)
+            });
+            let Some(done) = done else {
+                info!("No shop {:?} met yet to change", name);
+                if !text.is_empty() {
+                    write_answer(&writer, "answer", &name, &text, None, near_y);
+                } else {
+                    coordinator::stayed_quiet();
+                }
+                return;
+            };
+            info!("Shop {}{}: {}", name, if reason.is_empty() { String::new() } else { format!(" ({reason})") }, done.join("; "));
+            let mut reply = text;
+            if !done.is_empty() {
+                reply = format!("{}{}({}.)", reply, if reply.is_empty() { "" } else { "\n" }, done.join("; "));
+            }
+            if reply.is_empty() {
+                coordinator::stayed_quiet();
+            } else {
+                write_answer(&writer, "answer", &name, &reply, None, near_y);
+            }
+        }),
+    );
+    Ok(())
+}
+
+/// A list of strings from a tool's arguments
+fn strings_of(value: &serde_json::Value) -> Vec<String> {
+    value.as_array().map(|items| items.iter().filter_map(|item| item.as_str()).map(|item| item.trim().to_string()).filter(|item| !item.is_empty()).collect()).unwrap_or_default()
+}
+
+/// The update_standing tool: how the world regards the party changes (groups, regions,
+/// factions and ranks, fame and infamy, what is known of them), people met, where they are,
+/// festivals
+fn register_update_standing(engine: &mut Box<dyn LLMEngine>, writer: NoteWriter) -> Result<()> {
+    use ghostwriter::world::{Condition, Festival};
+
+    engine.register_tool(
+        "update_standing",
+        serde_json::from_str::<serde_json::Value>(&load_config("tool_update_standing.json")?)?,
+        Box::new(move |arguments: serde_json::Value| {
+            let text = arguments["text"].as_str().unwrap_or("").trim().to_string();
+            let near_y = arguments["near_y"].as_u64().map(|y| y as u32);
+            let today = today(&writer);
+            let small = |value: &serde_json::Value| value.as_i64().unwrap_or(0).clamp(-10, 10) as i32;
+            let done = with_world(&writer, |world| {
+                let standing = &mut world.standing;
+                let mut done = Vec::new();
+                if let Some(here) = arguments["here"].as_str().map(str::trim).filter(|here| !here.is_empty()) {
+                    standing.here = here.to_string();
+                }
+                if let Some(groups) = arguments["groups"].as_object() {
+                    for (group, by) in groups {
+                        let by = small(by);
+                        if by != 0 {
+                            standing.change_group(group, by);
+                            done.push(format!("{group} {by:+} (now {:+})", standing.group(group)));
+                        }
+                    }
+                }
+                for region in arguments["regions"].as_array().cloned().unwrap_or_default() {
+                    let Some(name) = region["name"].as_str().map(str::trim).filter(|name| !name.is_empty()) else { continue };
+                    let entry = standing.region_mut(name);
+                    let by = small(&region["standing"]);
+                    if by != 0 {
+                        entry.standing = (entry.standing + by).clamp(-5, 5);
+                        done.push(format!("{name} {by:+} (now {:+})", entry.standing));
+                    }
+                    if let Some(level) = region["price_level"].as_u64() {
+                        entry.price_level = level.clamp(50, 300) as u32;
+                    }
+                }
+                for faction in arguments["factions"].as_array().cloned().unwrap_or_default() {
+                    let Some(name) = faction["name"].as_str().map(str::trim).filter(|name| !name.is_empty()) else { continue };
+                    {
+                        let entry = standing.faction_mut(name);
+                        if faction["join"].as_bool() == Some(true) && !entry.member {
+                            entry.member = true;
+                            done.push(format!("joined {name}"));
+                        }
+                        if faction["leave"].as_bool() == Some(true) && entry.member {
+                            entry.member = false;
+                            entry.rank = 0;
+                            done.push(format!("left {name}"));
+                        }
+                        let rank = small(&faction["rank"]);
+                        if rank != 0 && entry.member {
+                            entry.rank = (entry.rank as i32 + rank).clamp(0, 10) as u32;
+                            done.push(format!("{} in {name}: rank {}", if rank > 0 { "promoted" } else { "demoted" }, entry.rank));
+                        }
+                        if let Some(title) = faction["rank_title"].as_str().filter(|title| !title.trim().is_empty()) {
+                            entry.rank_title = title.trim().to_string();
+                        }
+                        for ally in strings_of(&faction["allies"]) {
+                            if !entry.allies.contains(&ally) {
+                                entry.allies.push(ally);
+                            }
+                        }
+                        for rival in strings_of(&faction["rivals"]) {
+                            if !entry.rivals.contains(&rival) {
+                                entry.rivals.push(rival);
+                            }
+                        }
+                    }
+                    let by = small(&faction["standing"]);
+                    if by != 0 {
+                        let felt = standing.change_faction(name, by);
+                        done.push(format!("{name} {by:+}{}", if felt.is_empty() { String::new() } else { format!(" ({})", felt.join(", ")) }));
+                    }
+                }
+                let (fame, infamy) = (arguments["fame"].as_i64().unwrap_or(0), arguments["infamy"].as_i64().unwrap_or(0));
+                if fame != 0 {
+                    standing.fame = (standing.fame as i64 + fame).clamp(0, 100) as u32;
+                    done.push(format!("fame {}", standing.fame));
+                }
+                if infamy != 0 {
+                    standing.infamy = (standing.infamy as i64 + infamy).clamp(0, 100) as u32;
+                    done.push(format!("infamy {}", standing.infamy));
+                }
+                for condition in arguments["conditions_add"].as_array().cloned().unwrap_or_default() {
+                    let Some(name) = condition["name"].as_str().map(str::trim).filter(|name| !name.is_empty()) else { continue };
+                    standing.conditions.retain(|known| !known.name.eq_ignore_ascii_case(name));
+                    standing.conditions.push(Condition { name: name.to_string(), attitude: condition["attitude"].as_i64().unwrap_or(0).clamp(-50, 50) as i32, only: condition["only"].as_str().unwrap_or("").to_string() });
+                    done.push(format!("now known: {name}"));
+                }
+                for name in strings_of(&arguments["conditions_remove"]) {
+                    standing.conditions.retain(|known| !known.name.to_lowercase().contains(&name.to_lowercase()));
+                }
+                for person in arguments["people"].as_array().cloned().unwrap_or_default() {
+                    let Some(name) = person["name"].as_str().map(str::trim).filter(|name| !name.is_empty()) else { continue };
+                    let npc = standing.npc_mut(name);
+                    npc.met_on = today;
+                    for (field, value) in [("role", &mut npc.role), ("region", &mut npc.region), ("faction", &mut npc.faction), ("likes", &mut npc.likes), ("hates", &mut npc.hates), ("schedule", &mut npc.schedule)] {
+                        if let Some(text) = person[field].as_str().map(str::trim).filter(|text| !text.is_empty()) {
+                            *value = text.to_string();
+                        }
+                    }
+                    if let Some(group) = person["group"].as_str().map(str::trim).filter(|group| !group.is_empty()) {
+                        npc.group = group.to_lowercase();
+                    }
+                    let by = person["attitude"].as_i64().unwrap_or(0).clamp(-50, 50) as i32;
+                    npc.personal = (npc.personal + by).clamp(-50, 50);
+                    let npc = npc.clone();
+                    if by != 0 {
+                        let attitude = standing.attitude(&npc);
+                        done.push(format!("{}: {} ({attitude})", npc.name, ghostwriter::world::attitude_word(attitude)));
+                    }
+                }
+                if let Some(months) = arguments["month_names"].as_array() {
+                    let months: Vec<String> = months.iter().filter_map(|month| month.as_str()).map(str::to_string).collect();
+                    if months.len() == 12 {
+                        world.calendar.months = months;
+                    }
+                }
+                for festival in arguments["festivals"].as_array().cloned().unwrap_or_default() {
+                    let Some(name) = festival["name"].as_str().map(str::trim).filter(|name| !name.is_empty()) else { continue };
+                    world.calendar.festivals.retain(|known| !known.name.eq_ignore_ascii_case(name));
+                    world.calendar.festivals.push(Festival {
+                        name: name.to_string(),
+                        month: festival["month"].as_u64().unwrap_or(1).clamp(1, 12) as u32,
+                        day: festival["day"].as_u64().unwrap_or(1).clamp(1, 30) as u32,
+                        days: festival["days"].as_u64().unwrap_or(1).clamp(1, 30) as u32,
+                        sale_percent: festival["sale_percent"].as_u64().unwrap_or(0).min(90) as u32,
+                        sale_kinds: strings_of(&festival["sale_kinds"]),
+                        closed: festival["closed"].as_bool().unwrap_or(false),
+                        about: festival["about"].as_str().unwrap_or("").to_string(),
+                    });
+                    done.push(format!("festival: {name}"));
+                }
+                done
+            });
+            info!("Standing: {}", if done.is_empty() { "nothing changed".to_string() } else { done.join("; ") });
+            let reply = if done.is_empty() { text } else { format!("{}{}({}.)", text, if text.is_empty() { "" } else { "\n" }, done.join("; ")) };
+            if reply.is_empty() {
+                coordinator::stayed_quiet();
+            } else {
+                write_answer(&writer, "answer", "standing", &reply, None, near_y);
+            }
+        }),
+    );
+    Ok(())
+}
+
+/// The persuade tool: a character talks someone round, the way the player chose (admire, boast,
+/// threaten, joke, deceive, bribe), the skill rolled for real
+fn register_persuade(engine: &mut Box<dyn LLMEngine>, writer: NoteWriter) -> Result<()> {
+    engine.register_tool(
+        "persuade",
+        serde_json::from_str::<serde_json::Value>(&load_config("tool_persuade.json")?)?,
+        Box::new(move |arguments: serde_json::Value| {
+            let person = arguments["person"].as_str().unwrap_or("").trim().to_string();
+            let approach = arguments["approach"].as_str().unwrap_or("admire").to_string();
+            let bribe = arguments["bribe_gp"].as_u64().unwrap_or(0).min(100_000) as u32;
+            let name = arguments["name"].as_str().map(str::trim).filter(|name| !name.is_empty());
+            let text = arguments["text"].as_str().unwrap_or("").to_string();
+            let near_y = arguments["near_y"].as_u64().map(|y| y as u32);
+            let today = today(&writer);
+            let world_writer = writer.clone();
+            if writer.kept_character(name).is_none() {
+                // A character the player keeps themselves: rolled with no bonus, and no gold to bribe with
+                let anyone = ghostwriter::tabletop::Character::roll(ghostwriter::tabletop::CharacterRequest { name: name.unwrap_or("the player").to_string(), level: 1, scores: Some([10; 6]), ..Default::default() });
+                let talked = with_world(&writer, |world| world.standing.persuade(&person, &approach, &anyone, bribe, today, |_| false));
+                let reply = format!("{}{}({}.)", text.trim(), if text.trim().is_empty() { "" } else { "\n" }, talked.said);
+                write_answer(&writer, "answer", &format!("talking to {person}"), &reply, None, near_y);
+                // How it went is told after, from the roll
+                coordinator::dice_rolled(vec![format!("talking to {person}: {}", talked.said)]);
+                return;
+            }
+            writer.change_character(name, &format!("talking to {person}"), &text, near_y, |character| {
+                let speaker = character.clone();
+                let talked = with_world(&world_writer, |world| world.standing.persuade(&person, &approach, &speaker, bribe, today, |copper| character.pay(copper)));
+                // A seller's liking for the party moves with it
+                if talked.change.abs() >= 3 {
+                    with_shops(&world_writer, |shops| {
+                        if let Some(shop) = shops.iter_mut().find(|shop| !shop.seller.is_empty() && (shop.seller.to_lowercase().contains(&person.to_lowercase()) || person.to_lowercase().contains(&shop.seller.to_lowercase()))) {
+                            shop.change_standing(0, talked.change.signum());
+                        }
+                    });
+                }
+                // How it went is told after, from the roll
+                coordinator::dice_rolled(vec![format!("talking to {person}: {}", talked.said)]);
+                Ok(talked.said)
+            });
+        }),
+    );
+    Ok(())
+}
+
+/// The crime tool: a crime committed (a bounty if seen, stolen goods marked), or a bounty dealt
+/// with (a fine paid, time in jail, a trial)
+fn register_crime(engine: &mut Box<dyn LLMEngine>, writer: NoteWriter) -> Result<()> {
+    engine.register_tool(
+        "crime",
+        serde_json::from_str::<serde_json::Value>(&load_config("tool_crime.json")?)?,
+        Box::new(move |arguments: serde_json::Value| {
+            let action = arguments["action"].as_str().unwrap_or("commit").to_lowercase();
+            let crime = arguments["crime"].as_str().unwrap_or("theft").to_string();
+            let value = (arguments["value_gp"].as_f64().unwrap_or(0.0).max(0.0) * 100.0) as u32;
+            let witnessed = arguments["witnessed"].as_bool().unwrap_or(true);
+            let stolen = strings_of(&arguments["stolen_items"]);
+            let lie = arguments["lie"].as_bool().unwrap_or(false);
+            let name = arguments["name"].as_str().map(str::trim).filter(|name| !name.is_empty());
+            let text = arguments["text"].as_str().unwrap_or("").to_string();
+            let near_y = arguments["near_y"].as_u64().map(|y| y as u32);
+            let region_given = arguments["region"].as_str().map(str::trim).filter(|region| !region.is_empty()).map(str::to_string);
+            let world_writer = writer.clone();
+            writer.change_character(name, &crime, &text, near_y, |character| {
+                let region = region_given.clone().unwrap_or_else(|| with_world(&world_writer, |world| world.standing.here.clone()));
+                let region = if region.is_empty() { "here".to_string() } else { region };
+                let (days, done) = with_world(&world_writer, |world| match action.as_str() {
+                    "pay_fine" | "fine" | "pay" => (0, world.standing.pay_fine(&region, character)),
+                    "jail" => world.standing.jail(&region, character),
+                    "trial" | "court" => {
+                        let (days, done) = world.standing.trial(&region, character, lie);
+                        coordinator::dice_rolled(vec![format!("the trial in {region}: {done}")]);
+                        (days, done)
+                    }
+                    _ => {
+                        for item in &stolen {
+                            character.request.equipment.push(item.clone());
+                        }
+                        (0, world.standing.crime(&region, &crime, value, witnessed, &stolen))
+                    }
+                });
+                if days > 0 {
+                    if let Some(clock) = pass_hours(&world_writer, days * 24) {
+                        return Ok(format!("{done}; it is now {}", clock.text()));
+                    }
+                }
+                Ok(done)
+            });
+        }),
+    );
+    Ok(())
+}
+
+/// The bank tool: deposits, withdrawals, letters of credit, loans, and buying and selling property
+fn register_bank(engine: &mut Box<dyn LLMEngine>, writer: NoteWriter) -> Result<()> {
+    engine.register_tool(
+        "bank",
+        serde_json::from_str::<serde_json::Value>(&load_config("tool_bank.json")?)?,
+        Box::new(move |arguments: serde_json::Value| {
+            let action = arguments["action"].as_str().unwrap_or("").to_lowercase();
+            let copper = (arguments["gold"].as_f64().unwrap_or(0.0).max(0.0) * 100.0).round() as u32;
+            let to = arguments["to_region"].as_str().unwrap_or("").trim().to_string();
+            let days = arguments["days"].as_u64().unwrap_or(30).clamp(1, 3650) as u32;
+            let interest = arguments["interest_percent"].as_u64().unwrap_or(10).min(100) as u32;
+            let property = arguments["property"].as_str().unwrap_or("").trim().to_string();
+            let kind = arguments["kind"].as_str().unwrap_or("").trim().to_string();
+            let from_bank = arguments["from_bank"].as_bool().unwrap_or(false);
+            let name = arguments["name"].as_str().map(str::trim).filter(|name| !name.is_empty());
+            let text = arguments["text"].as_str().unwrap_or("").to_string();
+            let near_y = arguments["near_y"].as_u64().map(|y| y as u32);
+            let region_given = arguments["region"].as_str().map(str::trim).filter(|region| !region.is_empty()).map(str::to_string);
+            let today = today(&writer);
+            let world_writer = writer.clone();
+            writer.change_character(name, &format!("the bank: {action}"), &text, near_y, |character| {
+                let region = region_given.clone().unwrap_or_else(|| with_world(&world_writer, |world| world.standing.here.clone()));
+                if region.is_empty() {
+                    return Err("which town's bank? Say where the party is".to_string());
+                }
+                Ok(with_world(&world_writer, |world| match action.as_str() {
+                    "deposit" => world.bank.deposit(&region, copper, character),
+                    "withdraw" => world.bank.withdraw(&region, copper, character),
+                    "transfer" | "letter_of_credit" => world.bank.transfer(&region, &to, copper),
+                    "borrow" | "loan" => {
+                        let standing = world.standing.clone();
+                        world.bank.borrow(&standing, &region, copper, days, interest, today, character)
+                    }
+                    "repay" => world.bank.repay(&region, copper, character),
+                    "buy_property" => world.bank.buy_property(&property, &kind, &region, copper, from_bank, today, character),
+                    "sell_property" => world.bank.sell_property(&property, (copper > 0).then_some(copper), character),
+                    other => format!("the bank cannot {other}"),
+                }))
             });
         }),
     );
@@ -2257,7 +4426,7 @@ fn register_draw_map(engine: &mut Box<dyn LLMEngine>, writer: NoteWriter) -> Res
 
             // The last map drawn for this notebook (and, drawn in it, a picture of its page): if this
             // is the same map with people moved, only where they stand changes
-            let map_path = writer.memory.as_ref().zip(ghostwriter::memory::current_place()).map(|(memory, place)| memory.map_path(&place.notebook_id));
+            let map_path = writer.memory.as_ref().zip(ghostwriter::memory::current_place()).map(|(memory, place)| memory.map_path(&place.owner));
             let last: Option<MapOnPage> = map_path.as_ref().and_then(|path| std::fs::read_to_string(path).ok()).and_then(|text| serde_json::from_str(&text).ok());
             // A map with the last one's title is that map, with people moved: everything but where
             // they stand is kept as it was drawn, however the model described it this time
@@ -2369,10 +4538,28 @@ fn to_companion(image_url: &str, what: &str, body: &serde_json::Value) -> Result
     Ok(page)
 }
 
+/// Whose companion PDF a picture goes in, for the picture server: the campaign's, in a game in a
+/// folder (one for the whole campaign, named after its folder the first time), or else the
+/// notebook's; and the library folder it is put in, beside the notebook
+fn companion_owner() -> serde_json::Value {
+    let Some(place) = ghostwriter::memory::current_place() else {
+        return serde_json::json!({"notebook_id": "", "notebook": "", "folder": ""});
+    };
+    let folder = ghostwriter::memory::folder_path(std::path::Path::new(ghostwriter::memory::XOCHITL_DIR), &place.notebook_id);
+    match &place.campaign {
+        Some(campaign) => serde_json::json!({"notebook_id": place.owner, "notebook": campaign.name, "folder": folder}),
+        None => serde_json::json!({"notebook_id": place.notebook_id, "notebook": place.notebook_name, "folder": folder}),
+    }
+}
+
 /// A map, in full colour, as a page of the companion PDF. None if it could not be sent.
 fn map_to_companion(writer: &NoteWriter, request: &ghostwriter::maps::MapRequest) -> Option<CompanionPage> {
     use base64::Engine as _;
     let image_url = writer.image_url.as_deref()?;
+    if writer.is_testing() {
+        info!("Testing: the map is not sent to the companion PDF");
+        return None;
+    }
     let png = ghostwriter::util::render_svg(&request.svg(), VIRTUAL_WIDTH * 2, VIRTUAL_HEIGHT * 2)
         .and_then(|pixmap| pixmap.encode_png().map_err(|e| anyhow::anyhow!("{}", e)));
     let png = match png {
@@ -2382,15 +4569,10 @@ fn map_to_companion(writer: &NoteWriter, request: &ghostwriter::maps::MapRequest
             return None;
         }
     };
-    let place = ghostwriter::memory::current_place();
-    let body = serde_json::json!({
-        "notebook_id": place.as_ref().map(|place| place.notebook_id.clone()).unwrap_or_default(),
-        "notebook": place.as_ref().map(|place| place.notebook_name.clone()).unwrap_or_default(),
-        "folder": place.as_ref().map(|place| ghostwriter::memory::folder_path(std::path::Path::new(ghostwriter::memory::XOCHITL_DIR), &place.notebook_id)).unwrap_or_default(),
-        "title": "",
-        "caption": "",
-        "png": base64::engine::general_purpose::STANDARD.encode(png),
-    });
+    let mut body = companion_owner();
+    body["title"] = "".into();
+    body["caption"] = "".into();
+    body["png"] = base64::engine::general_purpose::STANDARD.encode(png).into();
     match to_companion(image_url, "page", &body) {
         Ok(page) => {
             info!("Map \"{}\" sent as page {} of \"{}\"", request.title, page.page, page.document);
@@ -2456,13 +4638,19 @@ fn portrait_description(request: &ghostwriter::tabletop::CharacterRequest, look:
 fn portrait_page(name: &str, look: &str, png: &[u8]) -> String {
     use base64::Engine as _;
     use ghostwriter::note_layout::{escape_xml, wrap};
-    let font = ghostwriter::util::HANDWRITING_FONT;
+    let font = ghostwriter::util::writing_font();
+    let weight = ghostwriter::util::writing_font_weight();
     let picture = base64::engine::general_purpose::STANDARD.encode(png);
-    let mut svg = String::from(r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="768" height="1024">"#);
-    svg.push_str(&format!(r#"<text x="76" y="100" font-family="{font}" font-size="36" fill="black">{}</text>"#, escape_xml(name)));
-    svg.push_str(&format!(r#"<image x="96" y="124" width="600" height="600" preserveAspectRatio="xMidYMid meet" href="data:image/png;base64,{picture}"/>"#));
-    for (i, line) in wrap(look, 640, 24).iter().take(8).enumerate() {
-        svg.push_str(&format!(r#"<text x="76" y="{}" font-family="{font}" font-size="24" fill="black">{}</text>"#, 770 + i * 30, escape_xml(line)));
+    // The picture as wide as the page allows, up to 600; the look under it, as many lines as fit
+    let picture_size = (VIRTUAL_WIDTH - 100).min(600);
+    let picture_left = (76 + (VIRTUAL_WIDTH - 100 - picture_size) / 2).min(96);
+    let look_top = 124 + picture_size + 46;
+    let look_lines = ((VIRTUAL_HEIGHT - 24).saturating_sub(look_top) / 30 + 1).min(8) as usize;
+    let mut svg = format!(r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="{VIRTUAL_WIDTH}" height="{VIRTUAL_HEIGHT}">"#);
+    svg.push_str(&format!(r#"<text x="76" y="100" font-family="{font}" font-weight="{weight}" font-size="36" fill="black">{}</text>"#, escape_xml(name)));
+    svg.push_str(&format!(r#"<image x="{picture_left}" y="124" width="{picture_size}" height="{picture_size}" preserveAspectRatio="xMidYMid meet" href="data:image/png;base64,{picture}"/>"#));
+    for (i, line) in wrap(look, VIRTUAL_WIDTH - 128, 24).iter().take(look_lines).enumerate() {
+        svg.push_str(&format!(r#"<text x="76" y="{}" font-family="{font}" font-weight="{weight}" font-size="24" fill="black">{}</text>"#, look_top as usize + i * 30, escape_xml(line)));
     }
     svg.push_str("</svg>");
     svg
@@ -2489,7 +4677,7 @@ fn register_draw_portrait(engine: &mut Box<dyn LLMEngine>, writer: NoteWriter) -
                 .memory
                 .as_ref()
                 .zip(ghostwriter::memory::current_place())
-                .and_then(|(memory, place)| memory.character_anywhere(&place.notebook_id, Some(name.as_str())))
+                .and_then(|(memory, place)| memory.character(&place.owner, Some(name.as_str())))
                 .and_then(|kept| serde_json::from_value::<ghostwriter::tabletop::Character>(kept).ok())
                 .filter(|character| character.request.name.trim().eq_ignore_ascii_case(name.trim()));
             let described = match &kept {
@@ -2500,16 +4688,11 @@ fn register_draw_portrait(engine: &mut Box<dyn LLMEngine>, writer: NoteWriter) -
             let started = std::time::Instant::now();
 
             // In full colour, as a page of the companion PDF; drawn in the notebook if that fails
-            if writer.companion {
-                let place = ghostwriter::memory::current_place();
-                let body = serde_json::json!({
-                    "notebook_id": place.as_ref().map(|place| place.notebook_id.clone()).unwrap_or_default(),
-                    "notebook": place.as_ref().map(|place| place.notebook_name.clone()).unwrap_or_default(),
-        "folder": place.as_ref().map(|place| ghostwriter::memory::folder_path(std::path::Path::new(ghostwriter::memory::XOCHITL_DIR), &place.notebook_id)).unwrap_or_default(),
-                    "name": name,
-                    "look": described,
-                    "caption": look,
-                });
+            if writer.companion && !writer.is_testing() {
+                let mut body = companion_owner();
+                body["name"] = name.clone().into();
+                body["look"] = described.clone().into();
+                body["caption"] = look.clone().into();
                 match to_companion(&image_url, "portrait", &body) {
                     Ok(page) => {
                         info!("Portrait of {} sent as page {} of \"{}\" in {:.1}s", name, page.page, page.document, started.elapsed().as_secs_f32());
@@ -2531,8 +4714,8 @@ fn register_draw_portrait(engine: &mut Box<dyn LLMEngine>, writer: NoteWriter) -
                 }
             };
             info!("Portrait made in {:.1}s ({} bytes)", started.elapsed().as_secs_f32(), png.len());
-            if let Some(memory) = &writer.memory {
-                let path = memory.portrait_path(&name);
+            if let (Some(memory), Some(place)) = (&writer.memory, ghostwriter::memory::current_place()) {
+                let path = memory.portrait_path(&place.owner, &name);
                 if let Err(e) = std::fs::create_dir_all(path.parent().unwrap()).and_then(|()| std::fs::write(&path, &png)) {
                     log::error!("Could not keep the portrait: {}", e);
                 }
@@ -2568,7 +4751,7 @@ fn write_with_selected_pen(svg: &str, pen: &Mutex<Pen>, how: &SvgDrawing) -> Res
     }
 
     let device_model = lock!(pen).device_model();
-    let drawn = Drawing::plan(svg, device_model, how.pen.model()).and_then(|planned| lock!(pen).draw(&planned, false).map(|_| ()));
+    let drawn = Drawing::plan(svg, device_model, how.model()).and_then(|planned| lock!(pen).draw(&planned, false).map(|_| ()));
 
     if let Some(tool) = other_tool {
         if let Err(e) = switch_tool(ghostwriter::touch::PenTool::Other(tool)) {
@@ -2693,6 +4876,7 @@ fn register_draw_svg(
             test_mode: config.is_test_mode(),
             pen: DrawingPen::from_name(&config.pen)?,
             select_pen: !config.no_select_pen,
+            lines_wider: 1.0,
         };
         let keyboard_clone = Arc::clone(&keyboard);
         let pen_clone = Arc::clone(&pen);
@@ -2847,5 +5031,19 @@ mod tests {
         assert_eq!(config.thinking_tokens, 5000);
         assert_eq!(config.trigger_corner, "UR");
         assert!(!config.no_draw);
+    }
+
+    #[test]
+    fn a_portrait_page_fits_the_page() {
+        let svg = portrait_page("Brenna Ashford", "A tall half-elf ranger with a green hooded cloak, a longbow over one shoulder, a scar across her left cheek, grey eyes and a braid of dark red hair down her back.", &[]);
+        let numbers = |attr: &str| -> Vec<u32> {
+            svg.split(&format!("{attr}=\"")).skip(1).filter_map(|rest| rest.split('"').next()?.parse().ok()).collect()
+        };
+        let (widths, ys) = (numbers("width"), numbers("y"));
+        // The picture, as wide as the page allows and not past its edge
+        let (picture_size, picture_left) = (widths[1], numbers("x")[1]);
+        assert!(picture_left >= 64 && picture_left + picture_size <= VIRTUAL_WIDTH, "picture at {picture_left}, {picture_size} wide");
+        assert!(ys.iter().all(|&y| y <= VIRTUAL_HEIGHT - 24), "{ys:?}");
+        assert!(ys.len() >= 4, "the name, the picture and some of the look");
     }
 }

@@ -1,0 +1,60 @@
+{
+  "name": "crime",
+  "description": "Crime and the law. action \"commit\": the party commits a crime (theft, pickpocketing, trespass, assault, murder) in a region; if it was seen there is a bounty there, their name there worse and their infamy higher; stolen things go into their gear marked stolen (only fences buy them). Decent folk and shops turn against the wanted. Dealing with a bounty: \"pay_fine\" (paid in full; stolen goods taken), \"jail\" (a day for every 100 gp; time passes; stolen goods taken), or \"trial\" (they argue their case, Persuasion, or Deception if they lie, rolled for real: let off or the bounty halved on a win, jail on a loss).",
+  "internal_command": "crime",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "action": {
+        "type": "string",
+        "enum": [
+          "commit",
+          "pay_fine",
+          "jail",
+          "trial"
+        ]
+      },
+      "crime": {
+        "type": "string",
+        "description": "theft, pickpocketing, trespass, assault, murder"
+      },
+      "region": {
+        "type": "string",
+        "description": "Where (the town the party is in, if left out)"
+      },
+      "value_gp": {
+        "type": "number",
+        "description": "For a theft: what was taken is worth, in gold"
+      },
+      "witnessed": {
+        "type": "boolean",
+        "description": "Whether anyone saw (roll the character's Stealth or Sleight of Hand first if it is in doubt)"
+      },
+      "stolen_items": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "lie": {
+        "type": "boolean",
+        "description": "At a trial: whether they lie (Deception) rather than plead (Persuasion)"
+      },
+      "name": {
+        "type": "string",
+        "description": "The player's character, as in CHARACTERS (the last made, if left out)"
+      },
+      "text": {
+        "type": "string",
+        "description": "What to write on the page. For a trial, only how they argue: the roll decides, and you are told it after"
+      },
+      "near_y": {
+        "type": "integer",
+        "description": "How far down the 1024 px tall page the writing it is about is, in px"
+      }
+    },
+    "required": [
+      "action"
+    ]
+  }
+}

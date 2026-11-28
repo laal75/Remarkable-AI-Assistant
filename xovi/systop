@@ -1,0 +1,244 @@
+#!/bin/sh
+# systop: the tablet's resources and its running programs, for the task manager in the
+# library sidebar (system-monitor.qmd), or by hand over SSH.
+#
+#   systop json [cpu|mem]   one JSON object: CPU, memory, swap, storage, batteries,
+#                           temperatures, uptime, and the busiest programs by CPU or memory
+#   systop end <pid>        end a program: asks it to stop, and stops it if it has not
+#                           after two seconds. The system's own programs are refused.
+#   systop start [cpu|mem]  keep /tmp/systop.json up to date in the background, every two
+#                           seconds, while the view is open: it touches /tmp/systop-alive as
+#                           it reads, and the loop ends ten seconds after the last touch
+#   systop sort cpu|mem     what the background loop sorts the programs by
+#   systop stop             end the background loop
+#
+# The view reads the file rather than running this each time: a reading takes about half a
+# second, which would hold up the screen.
+#
+# CPU use is measured since the last call, from a sample kept in /tmp/systop-sample.
+# A first call (or one long after the last) takes its own second sample half a second on.
+
+SAMPLE=/tmp/systop-sample
+SHOW=10
+OUT=/tmp/systop.json
+ALIVE=/tmp/systop-alive
+SORT=/tmp/systop-sort
+PIDFILE=/tmp/systop-watch.pid
+
+# Programs the tablet needs: never offered for ending, and refused if asked
+PROTECTED=" systemd systemd-journal systemd-resolve systemd-udevd systemd-logind systemd-timesyn chronyd dbus-daemon dbus-broker dbus-broker-lau agetty udhcpd NetworkManager wpa_supplicant dropbear sshd xochitl rm-sync swupdate tee-supplicant marker-manager remarkable-coun mdm-agent memfaultd crashuploader nm-metrics slumber-metrics fakeupdateengin "
+
+is_protected() {
+    # $1 pid, $2 name
+    [ "$1" -le 2 ] && return 0
+    [ "$1" = "$$" ] && return 0
+    case "$PROTECTED" in *" $2 "*) return 0 ;; esac
+    return 1
+}
+
+# Every program's line from /proc/<pid>/stat; ones that end meanwhile are skipped
+stats() {
+    cat /proc/[0-9]*/stat 2>/dev/null
+}
+
+# Write a sample of CPU time (whole machine, and each program) for the next call
+take_sample() {
+    stats | awk -v out="$SAMPLE.new" '
+        BEGIN {
+            getline line < "/proc/stat"; split(line, c, " ")
+            total = 0; for (i = 2; i <= 11; i++) total += c[i]
+            getline up < "/proc/uptime"; split(up, u, " ")
+            print "total", total, u[1], c[5] + c[6] > out
+        }
+        {
+            p = match($0, /\) [A-Za-z] /); if (!p) next
+            split(substr($0, p + 2), f, " ")
+            print $1, f[12] + f[13] > out
+        }'
+    mv "$SAMPLE.new" "$SAMPLE"
+}
+
+json() {
+    sort_by=${1:-cpu}
+    now=$(cut -d ' ' -f 1 /proc/uptime)
+    then=$(awk '$1 == "total" { print $3; exit }' "$SAMPLE" 2>/dev/null)
+    if [ -z "$then" ] || awk -v a="$now" -v b="$then" 'BEGIN { exit !(a - b > 30 || a < b) }'; then
+        take_sample
+        sleep 0.5
+    fi
+
+    # The tablet's battery and the Marker's, found by what they are, as their names differ
+    # between tablets (on the Paper Pro: max1726x_battery, elants-marker-battery)
+    tablet=""; marker=""
+    for supply in /sys/class/power_supply/*; do
+        [ -r "$supply/capacity" ] || continue
+        case "${supply##*/}" in
+            *marker*|*pen*|*stylus*) [ -n "$marker" ] || marker=$supply ;;
+            *) [ "$(cat "$supply/type" 2>/dev/null)" = Battery ] && [ -z "$tablet" ] && tablet=$supply ;;
+        esac
+    done
+    battery=""; battery_status=""; pen=""; pen_present=""
+    if [ -n "$tablet" ]; then
+        battery=$(cat "$tablet/capacity" 2>/dev/null)
+        battery_status=$(cat "$tablet/status" 2>/dev/null)
+    fi
+    if [ -n "$marker" ]; then
+        pen=$(cat "$marker/capacity" 2>/dev/null)
+        pen_present=$(cat "$marker/present" 2>/dev/null)
+    fi
+    # The processor's temperature and the battery's (on the Paper Pro: cpu-thermal,
+    # batt-thermal-ntc1); failing a processor sensor by name, the first there is
+    cpu_temp=""; battery_temp=""; first_temp=""
+    for zone in /sys/class/thermal/thermal_zone*; do
+        [ -r "$zone/temp" ] || continue
+        [ -n "$first_temp" ] || first_temp=$(cat "$zone/temp")
+        case "$(cat "$zone/type" 2>/dev/null)" in
+            *cpu*|*soc*|*core*) [ -n "$cpu_temp" ] || cpu_temp=$(cat "$zone/temp") ;;
+            *batt*ntc1) battery_temp=$(cat "$zone/temp") ;;
+            *batt*) [ -n "$battery_temp" ] || battery_temp=$(cat "$zone/temp") ;;
+        esac
+    done
+    [ -n "$cpu_temp" ] || cpu_temp=$first_temp
+    disks=$(df -kP /home / 2>/dev/null | awk 'NR > 1 { printf "%s%s %s %s", (n++ ? " " : ""), $6, $2, $3 }')
+
+    stats | awk \
+        -v sample="$SAMPLE" -v out="$SAMPLE.new" -v show="$SHOW" -v sort_by="$sort_by" \
+        -v protected="$PROTECTED" -v self="$$" \
+        -v battery="${battery:-0}" -v battery_status="$battery_status" \
+        -v pen="${pen:--1}" -v pen_present="${pen_present:-1}" \
+        -v cpu_temp="${cpu_temp:-0}" -v battery_temp="${battery_temp:-0}" -v disks="$disks" '
+        function esc(s) { gsub(/\\/, "\\\\", s); gsub(/"/, "\\\"", s); return s }
+        BEGIN {
+            while ((getline line < sample) > 0) {
+                split(line, s, " ")
+                if (s[1] == "total") { last_total = s[2]; last_idle = s[4] } else last[s[1]] = s[2]
+            }
+            getline line < "/proc/stat"; split(line, c, " ")
+            total = 0; for (i = 2; i <= 11; i++) total += c[i]
+            idle = c[5] + c[6]
+            cores = 0
+            while ((getline line < "/proc/stat") > 0) if (line ~ /^cpu[0-9]/) cores++
+            while ((getline line < "/proc/meminfo") > 0) {
+                split(line, m, " "); mem[m[1]] = m[2]
+            }
+            getline load < "/proc/loadavg"; split(load, l, " ")
+            getline up < "/proc/uptime"; split(up, u, " ")
+            print "total", total, u[1], idle > out
+            page_kb = 4
+        }
+        {
+            p = match($0, /\) [A-Za-z] /); if (!p) next
+            open = index($0, "(")
+            name = substr($0, open + 1, p - open - 1)
+            split(substr($0, p + 2), f, " ")
+            pid = $1; ppid = f[2]; jiffies = f[12] + f[13]
+            print pid, jiffies > out
+            # Kernel threads are not programs to show, nor is this reading itself
+            if (pid == 2 || ppid == 2 || pid == self || ppid == self) next
+            n++
+            pids[n] = pid; names[n] = name; state[n] = f[1]
+            rss[n] = f[22] * page_kb
+            used[n] = (pid in last) ? jiffies - last[pid] : 0
+            if (used[n] < 0) used[n] = 0
+            guard[n] = (pid <= 2 || pid == self || index(protected, " " name " ") > 0 || name == "awk" || name == "cat" || name == "systop") ? "true" : "false"
+        }
+        END {
+            elapsed = total - last_total
+            if (elapsed <= 0) elapsed = 1
+            busy = 100 * (1 - (idle - last_idle) / elapsed)
+            if (busy < 0) busy = 0
+            printf "{\"cpu\":%.1f,\"cores\":%d,\"load\":\"%s %s %s\",\"uptime\":%d,", busy, cores, l[1], l[2], l[3], u[1]
+            printf "\"mem_total\":%d,\"mem_available\":%d,\"swap_total\":%d,\"swap_free\":%d,", mem["MemTotal:"], mem["MemAvailable:"], mem["SwapTotal:"], mem["SwapFree:"]
+            printf "\"battery\":%d,\"battery_status\":\"%s\",\"pen\":%d,\"pen_present\":%s,", battery, esc(battery_status), pen, (pen_present == "1" ? "true" : "false")
+            printf "\"cpu_temp\":%.1f,\"battery_temp\":%.1f,\"programs\":%d,\"disks\":[", cpu_temp / 1000, battery_temp / 1000, n
+            dn = split(disks, d, " ")
+            for (i = 1; i + 2 <= dn; i += 3) printf "%s{\"mount\":\"%s\",\"size\":%d,\"used\":%d}", (i > 1 ? "," : ""), esc(d[i]), d[i + 1], d[i + 2]
+            printf "],\"sort\":\"%s\",\"list\":[", sort_by
+            # The busiest few, without sorting the lot
+            for (k = 1; k <= show && k <= n; k++) {
+                best = 0
+                for (i = 1; i <= n; i++) {
+                    if (taken[i]) continue
+                    if (!best) { best = i; continue }
+                    if (sort_by == "mem") better = rss[i] > rss[best] || (rss[i] == rss[best] && used[i] > used[best])
+                    else better = used[i] > used[best] || (used[i] == used[best] && rss[i] > rss[best])
+                    if (better) best = i
+                }
+                taken[best] = 1
+                printf "%s{\"pid\":%d,\"name\":\"%s\",\"state\":\"%s\",\"cpu\":%.1f,\"mem\":%d,\"protected\":%s}", (k > 1 ? "," : ""), pids[best], esc(names[best]), state[best], 100 * used[best] / elapsed, rss[best], guard[best]
+            }
+            print "]}"
+        }'
+    mv "$SAMPLE.new" "$SAMPLE"
+}
+
+end_program() {
+    pid=$1
+    case "$pid" in
+        ''|*[!0-9]*) echo '{"ok":false,"why":"not a program number"}'; return 1 ;;
+    esac
+    if [ ! -r "/proc/$pid/stat" ]; then
+        echo '{"ok":true,"why":"already ended"}'
+        return 0
+    fi
+    name=$(sed -n 's/^[0-9]* (\(.*\)) [A-Za-z] .*/\1/p' "/proc/$pid/stat")
+    ppid=$(sed -n 's/^[0-9]* (.*) [A-Za-z] \([0-9]*\) .*/\1/p' "/proc/$pid/stat")
+    if [ "$ppid" = 2 ] || is_protected "$pid" "$name"; then
+        echo "{\"ok\":false,\"why\":\"$name is part of the system\"}"
+        return 1
+    fi
+    kill -TERM "$pid" 2>/dev/null
+    for i in 1 2 3 4; do
+        [ -e "/proc/$pid" ] || { echo "{\"ok\":true,\"why\":\"$name ended\"}"; return 0; }
+        sleep 0.5
+    done
+    kill -KILL "$pid" 2>/dev/null
+    sleep 0.2
+    if [ -e "/proc/$pid" ]; then
+        echo "{\"ok\":false,\"why\":\"$name did not end\"}"
+        return 1
+    fi
+    echo "{\"ok\":true,\"why\":\"$name was stopped\"}"
+}
+
+watching() {
+    [ -n "$1" ] && [ -d "/proc/$1" ] && grep -q systop "/proc/$1/cmdline" 2>/dev/null
+}
+
+watch() {
+    echo $$ > "$PIDFILE"
+    while :; do
+        now=$(date +%s)
+        touched=$(stat -c %Y "$ALIVE" 2>/dev/null || echo 0)
+        [ $((now - touched)) -le 10 ] || break
+        [ "$(cat "$PIDFILE" 2>/dev/null)" = $$ ] || exit 0
+        json "$(cat "$SORT" 2>/dev/null)" > "$OUT.new" && mv "$OUT.new" "$OUT"
+        sleep 2
+    done
+    rm -f "$PIDFILE"
+}
+
+case "$1" in
+    json) json "$2" ;;
+    end) end_program "$2" ;;
+    sort)
+        case "$2" in cpu|mem) echo "$2" > "$SORT" ;; *) echo "sort: cpu or mem" >&2; exit 1 ;; esac
+        echo '{"ok":true}'
+        ;;
+    start)
+        case "$2" in cpu|mem) echo "$2" > "$SORT" ;; esac
+        touch "$ALIVE"
+        if ! watching "$(cat "$PIDFILE" 2>/dev/null)"; then
+            "$0" watch < /dev/null > /dev/null 2>&1 &
+        fi
+        echo '{"ok":true}'
+        ;;
+    watch) watch ;;
+    stop)
+        pid=$(cat "$PIDFILE" 2>/dev/null)
+        rm -f "$PIDFILE" "$ALIVE"
+        watching "$pid" && kill "$pid" 2>/dev/null
+        echo '{"ok":true}'
+        ;;
+    *) echo "usage: systop json [cpu|mem] | end <pid> | start [cpu|mem] | sort cpu|mem | stop" >&2; exit 1 ;;
+esac

@@ -17,6 +17,14 @@ AFFECT [[11313888899523275277]]
             property ~&6503679477&~ gwPanelOpen: ~&214625660372&~
             property ~&6503679477&~ gwBusy: ~&214625660372&~
             property ~&6503679477&~ gwNext: ~&214625660372&~
+            // Only one menu open at once: picking another tool, or opening its menu, closes the panel
+            readonly property ~&6503679477&~ gwOtherMenuOpen: !!~&6504254477&~.~&16536305558369217168&~ && ~&6504254477&~.~&16536305558369217168&~.~&6144132546476015892&~
+            onGwOtherMenuOpenChanged: {
+                if (gwOtherMenuOpen) gwPanelOpen = false;
+            }
+            onSelectedToolChanged: {
+                gwPanelOpen = false;
+            }
             readonly property ~&197088788&~ gwUnadjustedToolsCount: ~&6502909715&~.~&214626058827&~(~&6502909715&~.~&197092719&~(~&8399617152080145029&~, ~&486204912409902782&~) / ~&254477762679831355&~.~&214603824602&~.~&7713684474795983&~.~&7169487197506612278&~.~&214632782036&~) - 1
         }
 
@@ -30,6 +38,22 @@ AFFECT [[11313888899523275277]]
                     ~&5972376&~ (~&214622350669&~._isExtensionButton && ~&214622350669&~.~&8400072891534203801&~) extensionButtonsShown++;
                 }
                 ~&7083121450889&~ ~&6502909715&~.~&214626058827&~(~&6502909715&~.~&197092719&~(~&8399617152080145029&~, ~&486204912409902782&~) / ~&254477762679831355&~.~&214603824602&~.~&7713684474795983&~.~&7169487197506612278&~.~&214632782036&~) - 1 - extensionButtonsShown;
+            }
+        }
+
+        ; The stock closeFoldout, which the app calls when the page is tapped, after a pen stroke, on
+        ; a page turn and when the toolbar hides, closes the panel too, as it does the stock menus.
+        REPLACE [[15738511857451076348]] WITH {
+            function ~&15738511857451076348&~() {
+                ~&6504254477&~.gwPanelOpen = false;
+                if (~&16536305558369217168&~) {
+                    if (~&16536305558369217168&~.~&233745975883444&~) {
+                        ~&16536305558369217168&~.~&233745975883444&~.~&16566225111713296750&~.~&254525456392492198&~ = true;
+                    }
+                    if (~&16536305558369217168&~.~&8399552630247744290&~ && ~&16536305558369217168&~.~&6144132546476015892&~) {
+                        ~&6504254477&~.~&233718999756776&~(~&16536305558369217168&~, ~&233704648923420&~.~&8398583355955217966&~.~&14176254790786929359&~);
+                    }
+                }
             }
         }
 
@@ -49,8 +73,17 @@ AFFECT [[11313888899523275277]]
                     ~&233748328658231&~: !!~&7712934851008712&~ && ~&6504254477&~.~&7712989577739634&~ && ~&6504254477&~.gwUnadjustedToolsCount > 7
                     ~&8400072891534203801&~: !!~&7712934851008712&~ && ~&6504254477&~.gwUnadjustedToolsCount > 7
 
+                    // Shown inverted, like a stock button with its menu open
+                    ~&14458508249923637586&~: ~&6504254477&~.gwPanelOpen
+
                     ~&254542253295368380&~: {
-                        ~&6504254477&~.gwPanelOpen = !~&6504254477&~.gwPanelOpen;
+                        if (~&6504254477&~.gwPanelOpen) {
+                            ~&6504254477&~.gwPanelOpen = false;
+                        } else {
+                            // Close any stock menu first: one menu open at once
+                            ~&6504254477&~.~&15738511857451076348&~();
+                            ~&6504254477&~.gwPanelOpen = true;
+                        }
                     }
                 }
             }
@@ -87,6 +120,7 @@ AFFECT [[1224665461898798997]]
                 property string gwSize: "medium"
                 property bool gwRefresh: true
                 property string gwRefreshStyle: "area"
+                property string gwFont: "courier"
                 property bool gwMaps: true
                 property bool gwCompanion: true
                 property string gwFull: "shrink"
@@ -95,6 +129,21 @@ AFFECT [[1224665461898798997]]
                 property bool gwShowSettings: gwMode !== "dnd" || gwMore
 
                 CommandExecutor { id: gwExec }
+
+                // The document open and its page, told to ghostwriter as they change: the notebook
+                // app's own record of what it opened is written only some time later
+                property string gwOpenDocument: ~&6504254477&~.~&7712934851008712&~ ? ~&6504254477&~.~&7712934851008712&~.~&5972374&~ : ""
+                property int gwOpenPage: ~&6504254477&~.~&477346483278306569&~
+                onGwOpenDocumentChanged: gwTellOpen()
+                onGwOpenPageChanged: gwTellOpen()
+                ~&254480451320573660&~.~&495334332051582499&~: gwTellOpen()
+                function gwTellOpen() {
+                    try {
+                        gwExec.executeCommand("/home/root/ghostwriter/gwctl", ["open", gwOpenDocument || "none", String(gwOpenPage)]);
+                    } catch (error) {
+                        console.log("ghostwriter open: " + error);
+                    }
+                }
 
                 // ghostwriter writes busy or idle to this file; the toolbar button circles its icon
                 // while busy, and "refresh N at x y w h" asks for where it just wrote to be refreshed
@@ -191,6 +240,7 @@ AFFECT [[1224665461898798997]]
                         gwPanel.gwSize = status.size;
                         gwPanel.gwRefresh = status.refresh;
                         gwPanel.gwRefreshStyle = status.refresh_style || "area";
+                        gwPanel.gwFont = status.font || "courier";
                         gwPanel.gwMaps = status.maps !== false;
                         gwPanel.gwCompanion = status.companion !== false;
                         gwPanel.gwFull = status.full;
@@ -202,10 +252,9 @@ AFFECT [[1224665461898798997]]
                 onVisibleChanged: {
                     if (visible) gwRun(["status"]);
                     // ghostwriter leaves the panel's place out when it compares the screen, while it is open
+                    // (through gwctl: a file written from here with XMLHttpRequest comes out empty)
                     try {
-                        var request = new XMLHttpRequest();
-                        request.open("PUT", "file:///tmp/ghostwriter-panel", false);
-                        request.send(visible ? "open" : "closed");
+                        gwExec.executeCommand("/home/root/ghostwriter/gwctl", ["panel", visible ? "open" : "closed"]);
                     } catch (error) {
                         console.log("ghostwriter panel state: " + error);
                     }
@@ -443,7 +492,7 @@ AFFECT [[1224665461898798997]]
                         }
                     }
 
-                    Text { text: "What it does"; font.pixelSize: 26; color: "black" }
+                    Text { text: "What it does in this notebook"; font.pixelSize: 26; color: "black" }
                     Column {
                         spacing: 12
                         Repeater {
@@ -552,6 +601,36 @@ AFFECT [[1224665461898798997]]
                                 MouseArea {
                                     anchors.fill: parent
                                     onClicked: gwPanel.gwRun(["refresh", model.choice])
+                                }
+                            }
+                        }
+                    }
+
+                    Text { visible: gwPanel.gwShowSettings; text: "Writes in"; font.pixelSize: 26; color: "black" }
+                    Row {
+                        visible: gwPanel.gwShowSettings
+                        spacing: 14
+                        Repeater {
+                            model: ListModel {
+                                ListElement { choice: "courier"; label: "Typewriter" }
+                                ListElement { choice: "handwriting"; label: "Handwriting" }
+                            }
+                            Rectangle {
+                                width: 217
+                                height: 72
+                                radius: 10
+                                border.color: "black"
+                                border.width: 3
+                                color: gwPanel.gwFont === model.choice ? "black" : "white"
+                                Text {
+                                    anchors.centerIn: parent
+                                    text: model.label
+                                    font.pixelSize: 26
+                                    color: gwPanel.gwFont === model.choice ? "white" : "black"
+                                }
+                                MouseArea {
+                                    anchors.fill: parent
+                                    onClicked: gwPanel.gwRun(["font", model.choice])
                                 }
                             }
                         }

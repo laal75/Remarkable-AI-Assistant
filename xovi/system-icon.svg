@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 256 256" fill="none" stroke="#000000" stroke-linecap="round" stroke-linejoin="round">
+  <!-- A screen with a pulse line across it: the task manager in the library sidebar -->
+  <rect x="24" y="40" width="208" height="160" rx="16" stroke-width="16"/>
+  <polyline points="48,132 92,132 112,88 144,172 164,120 208,120" stroke-width="16"/>
+  <line x1="96" y1="224" x2="160" y2="224" stroke-width="16"/>
+</svg>

@@ -16,12 +16,66 @@ pub type OptionMap = HashMap<String, String>;
 /// A handwriting font, for notes that should look written by hand (SIL Open Font License, fonts/OFL.txt)
 pub const HANDWRITING_FONT: &str = "Patrick Hand";
 const HANDWRITING_FONT_DATA: &[u8] = include_bytes!("../fonts/PatrickHand-Regular.ttf");
+/// A thick typewriter font, Courier Bold's design (URW, AGPL-3.0 with a font exception, fonts/NimbusMonoPS-LICENSE.txt)
+pub const COURIER_FONT: &str = "Nimbus Mono PS";
+const COURIER_FONT_DATA: &[u8] = include_bytes!("../fonts/NimbusMonoPS-Bold.otf");
+
+/// Whether notes, tables and marks are written in the thick Courier font (else in handwriting)
+static WRITES_IN_COURIER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// Choose the font everything is written in: "courier" (the default) or "handwriting"
+pub fn set_writing_font(name: &str) {
+    let courier = !matches!(name.trim().to_ascii_lowercase().as_str(), "handwriting" | "hand" | "patrick hand");
+    WRITES_IN_COURIER.store(courier, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The font everything is written in, by its family name in an SVG
+pub fn writing_font() -> &'static str {
+    if WRITES_IN_COURIER.load(std::sync::atomic::Ordering::Relaxed) {
+        COURIER_FONT
+    } else {
+        HANDWRITING_FONT
+    }
+}
+
+/// How big to write in the writing font, in percent of the handwriting's size. Courier is
+/// bold and much wider than the handwriting, so that at the same size it looks bigger and
+/// takes about half as many lines again: at 77% its lines hold as much as the handwriting's
+/// (0.6 x 0.77 is about 0.46 of the size a character), which looks the same size on the page.
+pub fn writing_font_size_percent() -> u32 {
+    if WRITES_IN_COURIER.load(std::sync::atomic::Ordering::Relaxed) {
+        77
+    } else {
+        100
+    }
+}
+
+/// The weight to ask for the writing font in: Courier in bold, for thick strokes (a system with
+/// the regular weight too would otherwise use that)
+pub fn writing_font_weight() -> &'static str {
+    if WRITES_IN_COURIER.load(std::sync::atomic::Ordering::Relaxed) {
+        "bold"
+    } else {
+        "normal"
+    }
+}
+
+/// How wide a character of the writing font is, as a share of the font size (Courier's are all
+/// the same: 0.6; the handwriting's average 0.46)
+pub fn writing_font_width() -> f32 {
+    if WRITES_IN_COURIER.load(std::sync::atomic::Ordering::Relaxed) {
+        0.6
+    } else {
+        0.46
+    }
+}
 
 /// Parse an SVG, with the system fonts and the handwriting font available for any text in it.
 pub fn parse_svg(svg_data: &str) -> Result<Tree> {
     let mut fontdb = fontdb::Database::new();
     fontdb.load_system_fonts();
     fontdb.load_font_data(HANDWRITING_FONT_DATA.to_vec());
+    fontdb.load_font_data(COURIER_FONT_DATA.to_vec());
     let options = Options {
         fontdb: Arc::new(fontdb),
         ..Options::default()

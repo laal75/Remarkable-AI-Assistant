@@ -1,0 +1,23 @@
+{
+  "name": "level_up",
+  "description": "A character in CHARACTERS goes up a level, with the choices the PLAYER made (ask them first). The new hit points are rolled for real (or the average taken), ability scores raised, and everything that follows worked out again (modifiers, saving throws, skills, attacks, proficiency bonus); the character is kept, and their character sheet rewritten where it changed.",
+  "internal_command": "level_up",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "name": {"type": "string", "description": "The character's name, as in CHARACTERS"},
+      "text": {"type": "string", "description": "A sentence or two to write on the page about it"},
+      "near_y": {"type": "integer", "description": "How far down the 1024 px tall page the player's answer is, in px"},
+      "ability_increases": {
+        "type": "array",
+        "description": "Only at a level with an ability score improvement, as the player chose: +2 to one ability, or +1 to two",
+        "items": {"type": "object", "properties": {"ability": {"type": "string", "description": "STR, DEX, CON, INT, WIS or CHA"}, "amount": {"type": "integer"}}, "required": ["ability", "amount"]}
+      },
+      "feat": {"type": "string", "description": "A feat the player took in place of the ability score improvement"},
+      "subclass": {"type": "string", "description": "The subclass the player chose, at the level it is chosen"},
+      "features": {"type": "array", "items": {"type": "string"}, "description": "The class's new features at this level, a few words each"},
+      "hit_points": {"type": "string", "enum": ["roll", "average"], "description": "Whether the player rolls their hit die or takes the average (roll if they did not say)"}
+    },
+    "required": ["name", "features"]
+  }
+}

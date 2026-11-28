@@ -15,7 +15,7 @@ use crate::note_layout::{
     below, escape_xml, place_note, scaled, text_width, NoteKind, PlacedNote, WrittenLine, ANSWER_FONT_SIZE, CORRECTION_FONT_SIZE, LINE_GAP, MIN_INK_PER_ROW, PAGE_BOTTOM_MARGIN, PAGE_LEFT,
     PAGE_RIGHT_MARGIN, PAGE_TOP, WRITING_RIGHT,
 };
-use crate::util::HANDWRITING_FONT;
+use crate::util::writing_font;
 use image::RgbImage;
 use std::sync::Mutex;
 
@@ -191,9 +191,11 @@ pub struct PlacedMarks {
 impl PlacedMarks {
     pub fn svg(&self) -> String {
         let mut body = String::new();
+        let font = writing_font();
+        let weight = crate::util::writing_font_weight();
         let mut text = |x: u32, y: u32, size: u32, words: &str| {
             body.push_str(&format!(
-                r#"<text x="{x}" y="{y}" font-family="{HANDWRITING_FONT}" font-size="{size}" fill="black">{}</text>"#,
+                r#"<text x="{x}" y="{y}" font-family="{font}" font-weight="{weight}" font-size="{size}" fill="black">{}</text>"#,
                 escape_xml(words)
             ))
         };
@@ -449,6 +451,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(feature = "move", ignore = "laid out on the Paper Pro's page")]
     fn lines_close_together_are_separate_rows() {
         let rights = [300, 420, 650, 500, 700, 380, 520, 540];
         let rows = find_rows(exercise_page(290, 28, &rights));
@@ -472,6 +475,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(feature = "move", ignore = "laid out on the Paper Pro's page")]
     fn right_answers_get_ticks_and_wrong_ones_fixes_beside_them() {
         let rows = vec![
             WrittenLine { top: 300, bottom: 326, left: 70, right: 400 },
@@ -525,5 +529,29 @@ mod tests {
         // Given one each, they are used as they are
         let chosen = rows_for_marks(&[Some(2), Some(3), Some(5)], &[0, 0, 0], Some(0), &rows);
         assert_eq!(chosen, vec![Some(rows[1]), Some(rows[2]), Some(rows[4])]);
+    }
+
+    #[cfg(feature = "move")]
+    #[test]
+    fn on_the_move_ticks_and_fixes_stay_on_the_narrow_page() {
+        let rows = vec![
+            WrittenLine { top: 300, bottom: 326, left: 70, right: 200 },
+            WrittenLine { top: 328, bottom: 354, left: 70, right: 360 },
+            WrittenLine { top: 356, bottom: 382, left: 70, right: 180 },
+        ];
+        let mark = |item: &str, near_y: u32, right: bool, fix: &str| AnswerMark { item: item.into(), near_y, right, fix: fix.into() };
+        let marks = [mark("1", 313, true, ""), mark("2", 341, false, "you act well"), mark("3", 369, false, "are"), ];
+
+        let placed = place_marks(&marks, &rows, &rows);
+
+        assert_eq!(placed.ticks.len(), 1);
+        for tick in &placed.ticks {
+            assert!(tick.iter().all(|&(x, y)| x <= VIRTUAL_WIDTH && y <= VIRTUAL_HEIGHT), "{tick:?}");
+        }
+        for (x, _, size, text) in &placed.texts {
+            assert!(x + crate::note_layout::text_width(text, *size) <= VIRTUAL_WIDTH, "{text:?} at x {x} runs off the page");
+        }
+        // Answer 2 runs to the edge of the page: its fix goes in a list under the writing
+        assert_eq!(placed.left_over.as_ref().unwrap().lines[0].2, "2: -> you act well");
     }
 }

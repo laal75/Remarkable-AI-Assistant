@@ -1,0 +1,146 @@
+{
+  "name": "update_shop",
+  "description": "Change a shop or trader in SHOPS: how they stand with the party (their reputation with the seller, from the party's deeds and the talk of the town; and how much the seller likes them, from how they have treated the seller - politeness, haggling, a Persuasion roll, gifts, insults, theft), what is on sale, or what is in stock. Each point of standing takes 5% off their prices (or puts 5% on), from half price to half as much again. Prices are worked out for you.",
+  "internal_command": "update_shop",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "shop": {
+        "type": "string",
+        "description": "The shop's name (or its seller's), as in SHOPS"
+      },
+      "reason": {
+        "type": "string",
+        "description": "Why, in a few words"
+      },
+      "text": {
+        "type": "string",
+        "description": "What to write on the page: what the seller says or does, a sentence or two. May be empty."
+      },
+      "near_y": {
+        "type": "integer",
+        "description": "How far down the 1024 px tall page the writing it is about is, in px"
+      },
+      "reputation": {
+        "type": "integer",
+        "description": "Change to the party's reputation with this seller: e.g. +1 for good deeds heard of, +2 for saving the town, -2 for theft or violence"
+      },
+      "liking": {
+        "type": "integer",
+        "description": "Change to how much the seller likes them: e.g. +1 for a good haggle or kindness, -1 for rudeness or a failed haggle"
+      },
+      "on_sale": {
+        "type": "array",
+        "description": "Things in stock put on sale",
+        "items": {
+          "type": "object",
+          "properties": {
+            "item": {
+              "type": "string"
+            },
+            "percent": {
+              "type": "integer",
+              "description": "How much off, e.g. 20"
+            }
+          },
+          "required": [
+            "item",
+            "percent"
+          ]
+        }
+      },
+      "sale_over": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "Things no longer on sale"
+      },
+      "new_stock": {
+        "type": "array",
+        "description": "Things that have come into stock",
+        "items": {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "price": {
+              "type": "string",
+              "description": "Base price, e.g. \"120 gp\"; used only for things the rules give no price"
+            },
+            "note": {
+              "type": "string"
+            },
+            "sale_percent": {
+              "type": "integer"
+            },
+            "count": {
+              "type": "integer",
+              "description": "How many, for something there are only a few of"
+            },
+            "service": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "name"
+          ]
+        }
+      },
+      "sold_out": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "Things no longer in stock"
+      },
+      "restock_days": {
+        "type": "integer",
+        "description": "How many days between deliveries from now on"
+      },
+      "purse_gp": {
+        "type": "integer",
+        "description": "The gold the seller has to buy with from now on"
+      },
+      "restock_now": {
+        "type": "boolean",
+        "description": "A delivery has just come in (out of the usual turn): everything back in stock, the seller's money topped up"
+      },
+      "kind": {
+        "type": "string",
+        "description": "What kind of shop: general, smith, armourer, weaponsmith, alchemist, magic, temple, tailor, jeweller, inn, bookseller, stable, trainer, fence. It buys only its own kind of goods (a fence buys anything, stolen too)."
+      },
+      "quality": {
+        "type": "integer",
+        "description": "1 (shabby: cheap, poor stock) to 5 (the finest: dear, rare things); 3 if left out"
+      },
+      "region": {
+        "type": "string",
+        "description": "The town it is in (where the party is, if left out)"
+      },
+      "group": {
+        "type": "string",
+        "description": "The seller's social group: merchants (usual), nobility, scholars, commoners, underworld"
+      },
+      "faction": {
+        "type": "string",
+        "description": "The guild or temple it belongs to: its members get a discount"
+      },
+      "opens": {
+        "type": "integer",
+        "description": "Opening hour, 0-23"
+      },
+      "closes": {
+        "type": "integer",
+        "description": "Closing hour, 1-24"
+      },
+      "open_all_hours": {
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "shop"
+    ]
+  }
+}

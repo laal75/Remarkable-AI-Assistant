@@ -5,8 +5,22 @@ use std::sync::Mutex;
 /// Every device is normalized to this virtual page size: screenshots are scaled to it
 /// before they go to the model, and the coordinates the model draws with are scaled
 /// back from it to the device's real pen and touch ranges.
+///
+/// A unit is the same real length across the page and down it, and the same on every tablet
+/// it is built for: about a 108th of an inch, a little over a quarter of a millimetre. So text
+/// written, margins and the room left are the same size on the page wherever they are drawn,
+/// and the writer's handwriting reaches the model at the same detail.
+///
+/// The Paper Pro's page (7.07 x 9.43 inches) is 768 x 1024 of them.
+#[cfg(not(feature = "move"))]
 pub const VIRTUAL_WIDTH: u32 = 768;
+#[cfg(not(feature = "move"))]
 pub const VIRTUAL_HEIGHT: u32 = 1024;
+/// The Paper Pro Move's page (960 x 1696 pixels at 264 to the inch, 3.64 x 6.42 inches) is 395 x 698
+#[cfg(feature = "move")]
+pub const VIRTUAL_WIDTH: u32 = 395;
+#[cfg(feature = "move")]
+pub const VIRTUAL_HEIGHT: u32 = 698;
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub enum DeviceModel {

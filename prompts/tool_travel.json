@@ -1,0 +1,16 @@
+{
+  "name": "travel",
+  "description": "Towns, wells and waystones (this game's house rules: every town has a well and a waystone). arrive: the party reaches a town (it is known from then on). drink: a character drinks from the town's well - it becomes where they come back if they die, with full health and nothing lost, and once a day the drink heals them fully as a long rest does. touch_waystone: the party touches the town's waystone, unlocking it. waystone: from the waystone where they are to another unlocked one (town), at once, for 5 gp paid by the character. A character who dies is brought back at their well for you; tell the story of it.",
+  "internal_command": "travel",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "action": {"type": "string", "enum": ["arrive", "drink", "touch_waystone", "waystone"], "description": "What the party does"},
+      "town": {"type": "string", "description": "The town: reached (arrive), or gone to by waystone (waystone); for drink and touch_waystone, the town they are in (may be left out)"},
+      "name": {"type": "string", "description": "The character who drinks or pays, as in CHARACTERS"},
+      "text": {"type": "string", "description": "What to write on the page: what happens, a sentence or two. May be empty."},
+      "near_y": {"type": "integer", "description": "How far down the 1024 px tall page the writing it is about is, in px"}
+    },
+    "required": ["action"]
+  }
+}
