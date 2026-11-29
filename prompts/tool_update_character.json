@@ -167,6 +167,10 @@
       "spell_slot": {
         "type": "integer",
         "description": "The level of a spell slot spent on a spell cast with no dice to roll (Shield, Bless, Detect Magic); spells cast with roll_dice (kind spell) spend theirs by themselves"
+      },
+      "ends_concentration": {
+        "type": "boolean",
+        "description": "The spell they are concentrating on ends (its duration is up, or they let it go)"
       }
     },
     "required": [

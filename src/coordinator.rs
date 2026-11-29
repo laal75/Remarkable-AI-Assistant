@@ -373,7 +373,7 @@ pub fn dice_rolled(rolls: Vec<String>) {
 /// What the model is told after dice were rolled, to say what they mean
 fn dice_rolled_note(rolled: &[String]) -> String {
     format!(
-        "\n\nDICE ROLLED - these were just rolled for real and are written on the page already: {}. Do not roll them again. The results decide, exactly: a MISS does no damage, a FAILURE fails; never tell of a hit, damage or an attack that was not rolled. Now, as the game master, say briefly what happens because of them, with the tool that fits: write_note; update_character if a character in CHARACTERS was hurt, healed, or won something (it keeps their hit points and sheet up to date); crime with action \"commit\" if they were committing a crime (witnessed or not, as the roll says, with what they took in stolen_items); update_standing if someone's view of them changed. If these were a persuasion or a trial, its result is done already: just say how the person or the court takes it. Never ask the player to roll, or whether you should. Keep to initiative order: whoever rolled higher acts first. Say what has happened so far with write_note (or update_character for damage taken), and if the enemies act now (their turn, or their answer to an attack), roll their attacks with roll_dice against the character in the same reply - you will be told the results once more, to say what happens. Or call stay_quiet if the writer only wanted the numbers.",
+        "\n\nDICE ROLLED - these were just rolled for real and are written on the page already: {}. Do not roll them again. The results decide, exactly: a MISS does no damage, a FAILURE fails; never tell of a hit, damage or an attack that was not rolled. Tell only this turn, from these results: the replies already on the page are earlier turns - never tell their hits or damage again, nor copy their words. Now, as the game master, say briefly what happens because of them, with the tool that fits: write_note; update_character if a character in CHARACTERS was hurt, healed, or won something (it keeps their hit points and sheet up to date); crime with action \"commit\" if they were committing a crime (witnessed or not, as the roll says, with what they took in stolen_items); update_standing if someone's view of them changed. If these were a persuasion or a trial, its result is done already: just say how the person or the court takes it. Never ask the player to roll, or whether you should. Keep to initiative order: whoever rolled higher acts first. Say what has happened so far with write_note (or update_character for damage taken), and if the enemies act now (their turn, or their answer to an attack), roll their attacks with roll_dice against the character in the same reply - you will be told the results once more, to say what happens. Or call stay_quiet if the writer only wanted the numbers.",
         rolled.join("; ")
     )
 }
@@ -419,13 +419,45 @@ fn take_looked_up() -> Vec<String> {
 /// What the notes written for the reply being worked on were about: the writer's own words
 static NOTES_ABOUT: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
-/// A note was written (write_note), about this of the writer's
-pub fn note_written(about: &str) {
+/// Out of character, in brackets, as the model read it (out_of_character): the bracketed part,
+/// the story outside it, and where on the page
+#[derive(Debug, Clone, Default)]
+pub struct OutOfCharacter {
+    pub question: String,
+    pub story: String,
+    pub row: Option<u32>,
+    pub near_y: Option<u32>,
+}
+
+static OUT_OF_CHARACTER: std::sync::Mutex<Option<OutOfCharacter>> = std::sync::Mutex::new(None);
+
+/// The newest writing has an out-of-character part: answered on its own, then the story
+pub fn out_of_character_asked(asked: OutOfCharacter) {
+    *OUT_OF_CHARACTER.lock().unwrap() = Some(asked);
+}
+
+fn take_out_of_character() -> Option<OutOfCharacter> {
+    OUT_OF_CHARACTER.lock().unwrap().take()
+}
+
+/// The game master's out-of-character prompt, where the prompt file has none of its own
+const OUT_OF_CHARACTER_PROMPT: &str = "OUT OF CHARACTER NOW - the player is talking to you, the game master, out of character. Answer only that, not the story: the story is played next, on its own. Write one short write_note, its text beginning \"OOC:\", under their writing. If they ask for a change, make it with the tools too. Do not roll dice for the story, tell what happens in it, or call out_of_character.";
+
+/// And what those notes said
+static NOTES_TEXT: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// A note was written (write_note), about this of the writer's, saying `text`
+pub fn note_written(about: &str, text: &str) {
     NOTES_ABOUT.lock().unwrap().push(about.to_string());
+    NOTES_TEXT.lock().unwrap().push(text.to_string());
 }
 
 fn take_notes_about() -> Vec<String> {
     std::mem::take(&mut *NOTES_ABOUT.lock().unwrap())
+}
+
+fn take_notes_text() -> Vec<String> {
+    std::mem::take(&mut *NOTES_TEXT.lock().unwrap())
 }
 
 /// The model has chosen to stay quiet (the stay_quiet tool)
@@ -648,6 +680,8 @@ pub async fn processing_task(
             }
         }
     };
+    // No game's creatures until the open one's are known
+    crate::rolls::set_creatures(&[]);
     if let Some(place) = &place {
         let store = crate::memory::MemoryStore::new(&config.memory_dir);
         let memories = store.recall(place, scope, config.memory_entries as usize);
@@ -685,7 +719,48 @@ pub async fn processing_task(
         ));
         if config.prompt.contains("notebook_dm") {
             prompt.push_str(&format!("\n\nTOWNS AND TRAVEL - {}", store.travel(&place.owner).for_prompt()));
-            prompt.push_str(&format!("\n\nMONSTERS - the rules' statistics for common creatures (use them; for others, choose fitting ones):\n{}", crate::rolls::monsters_for_prompt()));
+            prompt.push_str(&format!("\n\nMONSTERS - the rules' statistics for common creatures (use them; for a creature of the story that is in neither these nor CREATURES, make its statistics first with make_creature):\n{}", crate::rolls::monsters_for_prompt()));
+        }
+        // The game's own creatures: shown, and used for rolls by name
+        let creatures = store.creatures(&place.owner);
+        crate::rolls::set_creatures(&creatures);
+        if !creatures.is_empty() {
+            info!("Reminding the model of {} creature(s) made for this game", creatures.len());
+            let fights = store.fight(&place.owner);
+            let lines: Vec<String> = creatures.iter().map(|creature| {
+                let also = if creature.aliases.is_empty() { String::new() } else { format!(" (also called {})", creature.aliases.join(", ")) };
+                let beaten = fights.beaten(&creature.name).map(|won| format!(" - BEATEN on day {}: it is dead or defeated, not to be fought again", won.day)).unwrap_or_default();
+                format!("- {}{also}{beaten}", crate::rolls::monster_line(creature))
+            }).collect();
+            prompt.push_str(&format!("\n\nCREATURES - made for this game's story; roll_dice uses their statistics by name, as for MONSTERS:\n{}", lines.join("\n")));
+        }
+        // The fight going on, and the conditions on the characters
+        let fight = store.fight(&place.owner);
+        if !fight.won.is_empty() {
+            prompt.push_str(&format!(
+                "\n\nFIGHTS WON - these fights happened and are over (their experience was given for you; the latest last):\n{}",
+                fight.won_for_prompt()
+            ));
+        }
+        if fight.is_on() {
+            info!("Reminding the model of the fight: {} in it", fight.combatants.len());
+            prompt.push_str(&format!("\n\nFIGHT - going on now; the enemies' hit points and conditions as they are (kept for you):\n{}", fight.for_prompt()));
+        }
+        let afflicted: Vec<String> = store
+            .all_characters(&place.owner)
+            .into_iter()
+            .filter_map(|character| serde_json::from_value::<crate::tabletop::Character>(character).ok())
+            .filter(|character| !character.state.conditions.is_empty() || character.state.exhaustion > 0)
+            .map(|character| {
+                let mut on = character.state.conditions.clone();
+                if character.state.exhaustion > 0 {
+                    on.push(format!("exhaustion {}", character.state.exhaustion));
+                }
+                format!("{}: {}", character.request.name, on.join(", "))
+            })
+            .collect();
+        if !afflicted.is_empty() {
+            prompt.push_str(&format!("\n\nCONDITIONS on the characters now (take them off with fight when they end): {}", afflicted.join("; ")));
         }
         let house_rules = store.house_rules(&place.owner).for_prompt();
         if !house_rules.is_empty() {
@@ -774,6 +849,8 @@ pub async fn processing_task(
     STAYED_QUIET.store(false, std::sync::atomic::Ordering::SeqCst);
     take_dice_rolled();
     take_notes_about();
+    take_notes_text();
+    take_out_of_character();
     take_looked_up();
     CHARACTER_ROLLS.lock().unwrap().clear();
     let mut execution_result = if drawing_note.is_some() {
@@ -783,6 +860,58 @@ pub async fn processing_task(
         info!("Processing task: calling LLM");
         engine_guard.execute(&cancellation, status_callback).await
     };
+
+    // Out of character, in brackets: answered on its own, with the game master's
+    // out-of-character prompt; then the story, from the rest, with the usual prompt
+    let split = take_out_of_character();
+    if let (Some(asked), true, false) = (&split, execution_result.is_ok(), cancellation.should_cancel_main()) {
+        let where_it_is = match (asked.row, asked.near_y) {
+            (Some(row), _) => format!(" (row {row})"),
+            (None, Some(y)) => format!(" (near y={y})"),
+            _ => String::new(),
+        };
+        let ooc_prompt = prompt_general_json["out_of_character"].as_str().unwrap_or(OUT_OF_CHARACTER_PROMPT);
+        let without_split: Option<Vec<String>> = crate::embedded_assets::prompt_tools(&prompt_general_raw).ok().map(|tools| tools.into_iter().filter(|tool| tool != "out_of_character").collect());
+        info!("Processing task: out of character (\"{}\"): answering it on its own", asked.question);
+        take_notes_about();
+        take_notes_text();
+        STAYED_QUIET.store(false, std::sync::atomic::Ordering::SeqCst);
+        engine_guard.offer_only(without_split.clone());
+        engine_guard.clear_content();
+        engine_guard.add_image_content(&base64_image);
+        engine_guard.add_text_content(&format!("{prompt}\n\n{ooc_prompt}\n\nWHAT THEY ASKED, in brackets{where_it_is}: \"{}\"", asked.question));
+        if let Some(sheet) = &sheet_image {
+            engine_guard.add_image_content(sheet);
+        }
+        let progress_tx_clone = progress_tx.clone();
+        let status_callback = Some(Box::new(move |status: ModelExecutionStatus| {
+            let _ = progress_tx_clone.send(ProgressState::LlmState(status));
+        }) as Box<dyn FnMut(ModelExecutionStatus) + Send>);
+        execution_result = engine_guard.execute(&cancellation, status_callback).await;
+        let answered = take_notes_text().join(" ");
+        take_notes_about();
+        STAYED_QUIET.store(false, std::sync::atomic::Ordering::SeqCst);
+        if execution_result.is_ok() && !cancellation.should_cancel_main() {
+            info!("Processing task: and now the story, with the usual prompt");
+            let answer = if answered.trim().is_empty() { String::new() } else { format!(" (you wrote: \"{}\")", answered.trim()) };
+            let story = if asked.story.trim().is_empty() { "nothing more".to_string() } else { format!("\"{}\"", asked.story.trim()) };
+            engine_guard.clear_content();
+            engine_guard.add_image_content(&base64_image);
+            engine_guard.add_text_content(&format!(
+                "{prompt}\n\nTHE STORY NOW - the player's newest writing{where_it_is} had a part in brackets, out of character (\"{}\"), answered already{answer}: do not answer it again. Now play the story, from what they wrote outside the brackets: {story}. Do as STORY, DICE, SHOP and the rest say, taking the out-of-character answer into account: a correction changes what their character did, a skip in time has happened. If there is no story to carry on (only a question was asked), call stay_quiet.",
+                asked.question
+            ));
+            if let Some(sheet) = &sheet_image {
+                engine_guard.add_image_content(sheet);
+            }
+            let progress_tx_clone = progress_tx.clone();
+            let status_callback = Some(Box::new(move |status: ModelExecutionStatus| {
+                let _ = progress_tx_clone.send(ProgressState::LlmState(status));
+            }) as Box<dyn FnMut(ModelExecutionStatus) + Send>);
+            execution_result = engine_guard.execute(&cancellation, status_callback).await;
+        }
+        engine_guard.offer_only(crate::embedded_assets::prompt_tools(&prompt_general_raw).ok());
+    }
 
     // Once more, if need be: after dice were rolled, to say what they mean; or, asked for a
     // reply, if the model stayed quiet all the same
@@ -799,9 +928,18 @@ pub async fn processing_task(
     };
     // An out-of-character question with the story going on, answered in one note: the story
     // part (or the question) left out
-    let half_answered = if playing && rolled.is_empty() && !stayed_quiet && unrolled_action.is_none() && notes_about.len() == 1 {
+    let half_answered = if playing && split.is_none() && rolled.is_empty() && !stayed_quiet && unrolled_action.is_none() && notes_about.len() == 1 {
         notes_about.first().filter(|about| crate::rolls::asks_and_plays(about)).cloned()
     } else {
+        None
+    };
+    // An out-of-character correction of what the player wrote before ("I meant Black Smiths"),
+    // answered only with an "OOC:" note: the story, as corrected, still untold
+    let only_noted = if playing && split.is_none() && rolled.is_empty() && !stayed_quiet && unrolled_action.is_none() && half_answered.is_none() && notes_about.len() == 1 {
+        let written = take_notes_text();
+        notes_about.first().filter(|about| crate::rolls::corrects_itself(about) && written.iter().all(|text| text.trim_start().to_lowercase().starts_with("ooc"))).cloned()
+    } else {
+        take_notes_text();
         None
     };
     let looked = take_looked_up();
@@ -816,7 +954,7 @@ pub async fn processing_task(
     } else if !looked.is_empty() {
         info!("Processing task: rules were looked up; asking the model again, with them");
         Some(format!("{looked_note}\n\nNow, with these rules, do what the writer asked: roll what chance decides with roll_dice, write your answer with write_note, change characters with update_character. Do not look them up again."))
-    } else if summoned && stayed_quiet && button_note.is_none() {
+    } else if summoned && stayed_quiet && button_note.is_none() && split.is_none() {
         info!("Processing task: the model stayed quiet when asked for a reply; asking again");
         Some("\n\nYOU STAYED QUIET, but the writer asked you for a reply. You must not stay quiet this time. Whatever they last asked for, do it now, in full, even if you think you did it before: they would not ask again if it had come out right.".to_string())
     } else if let Some(writing) = half_answered {
@@ -824,6 +962,11 @@ pub async fn processing_task(
         info!("Processing task: an out-of-character question and the story, answered in one note; asking for the other");
         Some(format!(
             "\n\nANSWER BOTH - the player wrote an out-of-character question (\"{question}\") and, outside it, what their character does (\"{story}\"), and your reply was one note. What you wrote is on the page already: do not write it again. If it answered the question, now carry on the story from \"{story}\" with write_note (rolling with roll_dice if chance decides it); if it told the story, now answer the question in a short write_note beginning \"OOC:\". If you truly did both already, call stay_quiet."
+        ))
+    } else if let Some(writing) = only_noted {
+        info!("Processing task: an out-of-character correction was only noted; asking the model to carry on the story");
+        Some(format!(
+            "\n\nCARRY ON - the player corrected what they wrote before (\"{writing}\"), and your reply only said so: the story, as corrected, is still untold. What you wrote is on the page already: do not write it again. Carry on the story now as if they had written it that way, with write_note: what happens as their character does what they meant (they reach the right place; at a shop or trader, call show_shop too). If you truly did so already (a shop was shown), call stay_quiet."
         ))
     } else if let Some(action) = unrolled_action {
         info!("Processing task: the player acted, and nothing was rolled; asking the model to roll for it");
@@ -853,12 +996,14 @@ pub async fn processing_task(
         // Dice rolled in that follow-up (the enemies' answer): said once more, with no more dice
         // this turn, so that the fight goes a step at a time and is always told
         {
-            let rolled = take_dice_rolled();
-            if rolled.is_empty() || execution_result.is_err() || cancellation.should_cancel_main() {
+            let newer = take_dice_rolled();
+            if newer.is_empty() || execution_result.is_err() || cancellation.should_cancel_main() {
                 break 'follow;
             }
+            // Every roll of this turn, the first ones too, so that all of it is told as it went
+            let rolled: Vec<String> = rolled.iter().map(|line| format!("(first) {line}")).chain(newer.iter().map(|line| format!("(then) {line}"))).collect();
             info!("Processing task: more dice were rolled; asking the model what happens, with no more rolls");
-            let last = "\n\nNo more rolls this turn (you cannot roll now): say what happened in this exchange - every roll above, in initiative order, exactly as the results say - with write_note (or update_character for the damage the character took), and ask the player what they do next. Nothing that was not rolled has happened: an enemy whose attack was not rolled has not hit; say it is about to strike.";
+            let last = "\n\nNo more rolls this turn (you cannot roll now): say what happened in this exchange - every roll above, first ones first, exactly as the results say (a MISS is a miss, whatever happened in earlier turns) - with write_note (or update_character for the damage the character took in THESE rolls only), and ask the player what they do next. Nothing that was not rolled has happened: an enemy whose attack was not rolled has not hit; say it is about to strike.";
             let tools: Option<Vec<String>> = crate::embedded_assets::prompt_tools(&prompt_general_raw).ok().map(|tools| tools.into_iter().filter(|tool| tool != "roll_dice").collect());
             engine_guard.offer_only(tools);
             engine_guard.clear_content();

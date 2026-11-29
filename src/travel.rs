@@ -5,6 +5,7 @@
 //! - Touching a town's waystone unlocks it; from an unlocked waystone the party can go to any
 //!   other unlocked one at once, for a small fee.
 
+use crate::encounters::Area;
 use crate::play::price_text;
 use crate::tabletop::Character;
 use serde::{Deserialize, Serialize};
@@ -31,6 +32,24 @@ pub struct Travel {
     pub here: Option<String>,
     /// The town whose well they last drank from: where the dead come back
     pub bound_well: Option<String>,
+    /// Where they are when not in a town ("the swamp edge"), and what kind of place it is
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub out_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub out_area: Option<Area>,
+    /// A journey stopped by an encounter on the way: where to, and through what
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub on_the_way: Option<Journey>,
+}
+
+/// A journey that has had its encounter roll, not over yet
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Journey {
+    pub to: String,
+    pub area: Area,
+    /// What was met, shortly
+    pub met: String,
 }
 
 fn same(a: &str, b: &str) -> bool {
@@ -51,7 +70,49 @@ impl Travel {
     pub fn arrive(&mut self, name: &str) -> String {
         let name = self.town(name).name.clone();
         self.here = Some(name.clone());
+        self.out_at = None;
+        self.out_area = None;
+        self.on_the_way = None;
         format!("in {name} (its well and waystone are here)")
+    }
+
+    /// Whether going to `to` is a journey that needs its encounter roll: not where they are
+    /// already, not one rolled for already (stopped by an encounter), and not the very first
+    /// town of the game (nowhere to come from)
+    pub fn needs_encounter_roll(&self, to: &str) -> bool {
+        let there = |at: &Option<String>| at.as_deref().is_some_and(|at| same(at, to));
+        if there(&self.here) || there(&self.out_at) {
+            return false;
+        }
+        if self.on_the_way.as_ref().is_some_and(|journey| same(&journey.to, to)) {
+            return false;
+        }
+        self.here.is_some() || self.out_at.is_some() || self.on_the_way.is_some() || !self.towns.is_empty()
+    }
+
+    /// What a journey to `to` goes through: the area asked for, or else the wilder of where they
+    /// are and where they go ("between the swamp and the town" is the swamp), the road at least
+    pub fn journey_area(&self, to: &str, asked: Option<Area>) -> Area {
+        if let Some(area) = asked {
+            return area;
+        }
+        let from = self.out_area.or_else(|| self.out_at.as_deref().and_then(Area::from_name)).unwrap_or(Area::Road);
+        from.wilder(Area::from_name(to).unwrap_or(Area::Road))
+    }
+
+    /// An encounter on the way stops the journey: they are out of town, on the way to `to`
+    pub fn stopped_on_the_way(&mut self, to: &str, area: Area, met: &str) {
+        self.here = None;
+        self.on_the_way = Some(Journey { to: to.trim().to_string(), area, met: met.to_string() });
+    }
+
+    /// They reach a place that is not a town (the swamp edge, a camp): out of town, there
+    pub fn reach_place(&mut self, place: &str, area: Area) -> String {
+        self.here = None;
+        self.on_the_way = None;
+        self.out_at = Some(place.trim().to_string());
+        self.out_area = Some(Area::from_name(place).unwrap_or(area));
+        format!("at {}, out of town", place.trim())
     }
 
     /// A drink from the well of the town the party is in (or of `town`): bound to it, and, if
@@ -103,6 +164,9 @@ impl Travel {
             return Err(format!("the waystone asks {}, and {} has only {}", price_text(WAYSTONE_FEE), payer.request.name, payer.coins_text()));
         }
         self.here = Some(to.name.clone());
+        self.out_at = None;
+        self.out_area = None;
+        self.on_the_way = None;
         Ok(format!("went by waystone from {here} to {} for {}", to.name, price_text(WAYSTONE_FEE)))
     }
 
@@ -131,13 +195,18 @@ impl Travel {
     /// For the game master
     pub fn for_prompt(&self) -> String {
         let mut text = String::from(
-            "Every town has a well and a waystone (house rules): drinking from a town's well (travel, drink) makes it where a character who dies comes back, with full health and nothing lost, and once a day also heals fully, as a long rest; touching a waystone (travel, touch_waystone) unlocks it; from an unlocked waystone the party can go at once to any other unlocked one (travel, waystone, to) for 5 gp.",
+            "Journeys between places (a road between towns, into or out of the swamp, the woods, the hills) roll for random encounters: call travel with journey (or arrive, for a town) whenever the party sets out, and play out what the dice give. Every town has a well and a waystone (house rules): drinking from a town's well (travel, drink) makes it where a character who dies comes back, with full health and nothing lost, and once a day also heals fully, as a long rest; touching a waystone (travel, touch_waystone) unlocks it; from an unlocked waystone the party can go at once to any other unlocked one (travel, waystone, to) for 5 gp.",
         );
         if self.towns.is_empty() {
             text.push_str(" No towns known yet: when the party reaches one, call travel with arrive.");
             return text;
         }
-        text.push_str(&format!(" The party is {}.", self.here.as_ref().map(|here| format!("in {here}")).unwrap_or_else(|| "out of town".to_string())));
+        let out = match (&self.on_the_way, &self.out_at) {
+            (Some(journey), _) => format!("on the way to {} {}, stopped by an encounter ({}): play it out, then travel arrive to {} ends the journey", journey.to, journey.area.on(), journey.met, journey.to),
+            (None, Some(at)) => format!("out of town, at {at}"),
+            (None, None) => "out of town".to_string(),
+        };
+        text.push_str(&format!(" The party is {}.", self.here.as_ref().map(|here| format!("in {here}")).unwrap_or(out)));
         text.push_str(&format!(
             " Where they come back if they die: {}.",
             self.bound_well.as_ref().map(|well| format!("the well of {well}")).unwrap_or_else(|| "no well drunk from yet (the town they are in, or were in last)".to_string())
@@ -148,9 +217,27 @@ impl Travel {
     }
 }
 
+/// Whether what the model wrote has the party drinking from the well ("You drink deep from the
+/// well"): then arriving is drinking too, though only one was asked for
+pub fn drinks_from_well(text: &str) -> bool {
+    let words: Vec<String> = text.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|word| !word.is_empty()).map(str::to_string).collect();
+    let has = |wanted: &[&str]| words.iter().any(|word| wanted.contains(&word.as_str()));
+    // The well, not "well, ...": "the well", "its well", "the town's well"
+    let a_well = words.windows(2).any(|pair| matches!(pair[0].as_str(), "the" | "a" | "its" | "s" | "town" | "village" | "old" | "stone") && pair[1] == "well");
+    a_well && has(&["drink", "drinks", "drank", "drinking", "sip", "sips", "quaff", "quaffs", "gulp", "gulps"])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn arriving_and_drinking_from_the_well_is_seen() {
+        assert!(drinks_from_well("The well stands in the market square. You drink deep; the water is cold and clean."));
+        assert!(drinks_from_well("You sip from the town's well."));
+        assert!(!drinks_from_well("The well stands in the market square, its stone worn smooth."));
+        assert!(!drinks_from_well("Well, you drink your ale at the inn."));
+    }
     use crate::play::Change;
     use crate::tabletop::CharacterRequest;
 
@@ -193,6 +280,35 @@ mod tests {
         assert!(gone.contains("5 gp"), "{gone}");
         assert_eq!(travel.here.as_deref(), Some("Mossford"));
         assert_eq!(zextres.coins()[3], 15);
+    }
+
+    #[test]
+    fn a_journey_rolls_once_and_the_swamp_makes_the_way_wild() {
+        let mut travel = Travel::default();
+        // The first town of the game: nowhere to come from
+        assert!(!travel.needs_encounter_roll("Oakvale"));
+        travel.arrive("Oakvale");
+        assert!(!travel.needs_encounter_roll("oakvale"));
+        // Out to the swamp: a road from town, unless said; the swamp by its name
+        assert!(travel.needs_encounter_roll("the swamp edge"));
+        assert_eq!(travel.journey_area("the swamp edge", None), Area::Swamp);
+        travel.reach_place("the swamp edge", Area::Road);
+        assert_eq!(travel.here, None);
+        assert!(travel.for_prompt().contains("at the swamp edge"), "{}", travel.for_prompt());
+        // Back from the swamp to town: through the swamp
+        assert!(travel.needs_encounter_roll("Oakvale"));
+        assert_eq!(travel.journey_area("Oakvale", None), Area::Swamp);
+        assert_eq!(travel.journey_area("Oakvale", Some(Area::Road)), Area::Road);
+        // Stopped by an encounter: no second roll for the same journey, and arriving ends it
+        travel.stopped_on_the_way("Oakvale", Area::Swamp, "3 Giant Frogs");
+        assert!(travel.for_prompt().contains("stopped by an encounter (3 Giant Frogs)"), "{}", travel.for_prompt());
+        assert!(!travel.needs_encounter_roll("Oakvale"));
+        assert!(travel.needs_encounter_roll("Riverford"));
+        travel.arrive("Oakvale");
+        assert_eq!((travel.on_the_way.clone(), travel.out_at.clone()), (None, None));
+        // Old campaigns' files, without the journey, still load
+        let old: Travel = serde_json::from_str(r#"{"towns":[{"name":"Oakvale","waystone_unlocked":true,"well_drunk_on":null}],"here":"Oakvale","bound_well":"Oakvale"}"#).unwrap();
+        assert_eq!(old.on_the_way, None);
     }
 
     #[test]

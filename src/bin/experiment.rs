@@ -314,6 +314,10 @@ enum Commands {
 async fn main() -> Result<()> {
     env_logger::init();
     let cli = Cli::parse();
+    // How letters are written, as the letters setting says: GW_LETTERS=filled for the old way
+    if let Ok(letters) = std::env::var("GW_LETTERS") {
+        ghostwriter::stroke_plan::set_letters(&letters);
+    }
 
     match cli.command {
         Commands::Screenshot { output_path } => {
@@ -749,7 +753,8 @@ async fn main() -> Result<()> {
         Commands::DrawPlanned { svg_path, pen, no_select } => {
             let _full_speed = FullSpeed::hold();
             let svg = std::fs::read_to_string(&svg_path)?;
-            let pen = DrawingPen::from_name(&pen)?;
+            let pen = DrawingPen::from_name(&pen)?.to_fit(&svg);
+            println!("pen={pen:?}");
             let started = std::time::Instant::now();
             if no_select {
                 let drawing = Drawing::plan(&svg, DeviceModel::detect(), pen.model())?;

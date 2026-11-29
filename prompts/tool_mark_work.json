@@ -21,7 +21,7 @@
             },
             "row": {
               "type": "integer",
-              "description": "The number of the row this answer is in, from the boxed numbers at the left edge of the image. Each answer is in its own row: the numbers go up by at least one from each answer to the next"
+              "description": "The number of the row this answer is in, from the boxed numbers at the left edge of the image. Each answer is in its own row: the numbers go up by at least one from each answer to the next. Where exercises were written with an empty line under each, the answer is the writer's writing in that line, under its exercise: give that row, not the exercise's"
             },
             "near_y": {
               "type": "integer",
@@ -46,7 +46,7 @@
       },
       "more": {
         "type": "string",
-        "description": "Only when the request also asks for more (e.g. \"mark these and give me 5 more\", \"check them, then the next exercise\"): the new items, written under the writing after the marks, as a numbered list with one item per line (a line break, \\n, between items; at most 10). Without the answers unless asked. Leave it out otherwise."
+        "description": "Only when the request also asks for more (e.g. \"mark these and give me 5 more\", \"check them, then the next exercise\"): the new items, written under the writing after the marks, as a numbered list with one item per line (a line break, \\n, between items; at most 10). Without the answers unless asked. An empty line is left under each for the writer's answer. Leave it out otherwise."
       }
     },
     "required": [

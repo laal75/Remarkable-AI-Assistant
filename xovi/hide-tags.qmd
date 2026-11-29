@@ -1,0 +1,95 @@
+; A "Hide tags" button in the library's header row (My files and its folders), left of the sort
+; menu: it hides the tag labels drawn over the thumbnails of notebooks, PDFs and ebooks, in the
+; grid and in the Recents and Favourites bars (home-bars.qmd); tap again to show them. The choice
+; is kept in /home/root/.config/ghostwriter/hide-tags across restarts.
+; Needs the qt-command-executor xovi extension. Paper Pro, OS 3.29.
+; SPDX-License-Identifier: GPL-3.0-only
+
+; The switch and the button (TreeExplorerView.qml: the library header and grid). The thumbnails
+; below find the switch by its id, gwTagSettings, through the views they are made in.
+AFFECT [[3910876122537076124]]
+    IMPORT net.asivery.CommandExecutor 1.0
+    TRAVERSE [[6502786168]]#[[6504254477]]
+        LOCATE AFTER ALL
+        INSERT {
+            // Whether tags are shown on thumbnails, kept in a file across restarts
+            ~&6502786168&~ {
+                ~&5972374&~: gwTagSettings
+                ~&233748328658231&~: ~&214625660372&~
+                property ~&6503679477&~ hideTags: ~&214625660372&~
+                readonly property ~&7083178290016&~ gwFile: "/home/root/.config/ghostwriter/hide-tags"
+
+                CommandExecutor { ~&5972374&~: gwTagExec }
+
+                function ~&7083211098251&~() {
+                    hideTags = !hideTags;
+                    try {
+                        gwTagExec.executeCommand("/bin/sh", ["-c", "mkdir -p /home/root/.config/ghostwriter && echo " + (hideTags ? "1" : "0") + " > " + gwFile]);
+                    } catch (~&214625091795&~) {
+                        ~&233724020023100&~.~&197092075&~("hide tags: " + ~&214625091795&~);
+                    }
+                }
+
+                ~&254480451320573660&~.~&495334332051582499&~: {
+                    try {
+                        ~&197102514&~ request = new XMLHttpRequest();
+                        request.~&6504147419&~("GET", "file://" + gwFile, ~&214625660372&~);
+                        request.~&6504279475&~(~&6504117156&~);
+                        hideTags = request.responseText.~&6504329413&~() === "1";
+                    } catch (~&214625091795&~) {
+                        hideTags = ~&214625660372&~;
+                    }
+                }
+            }
+
+            // The button, in the header row left of the sort menu
+            ~&254501108490678590&~ {
+                ~&5972374&~: gwTagButton
+                ~&233748328658231&~: !~&6504254477&~.~&10162607021813287580&~
+                ~&233721384511543&~.~&3441383163516681764&~: ~&3222688569310750275&~.~&3441383163516681764&~
+                ~&233721384511543&~.~&214640173127&~: ~&3222688569310750275&~.~&214640173127&~
+                ~&233721384511543&~.~&499747351624466981&~: 340
+                ~&214646099849&~: gwTagLabel.~&12921149980962105220&~ + 44
+                ~&7082729686082&~: 60
+                ~&7083116119249&~: 30
+                ~&214622605608&~: "white"
+                ~&7082507052999&~.~&214646099849&~: 2
+                ~&7082507052999&~.~&214622605608&~: "black"
+
+                ~&6503165774&~ {
+                    ~&5972374&~: gwTagLabel
+                    ~&233721384511543&~.~&7712879746914881&~: ~&7083038346995&~
+                    ~&6504315758&~: gwTagSettings.hideTags ? "Show tags" : "Hide tags"
+                    ~&6503823200&~.~&254543497768871654&~: 26
+                    ~&214622605608&~: "black"
+                }
+
+                ~&254494525842443467&~ {
+                    ~&233721384511543&~.~&6503816592&~: ~&7083038346995&~
+                    ~&254542236275632405&~: gwTagSettings.~&7083211098251&~()
+                }
+            }
+        }
+    END TRAVERSE
+END AFFECT
+
+; The tags over a thumbnail in the library grid (ContentGridItem.qml)
+AFFECT [[13817727312169216272]]
+    TRAVERSE [[18288960390210305070]]#[[7713066794115550]] > [[6502786168]]#[[8399161240458208812]] > [[14543942701415072348]]#[[214618029367]]
+        LOCATE AFTER ALL
+        INSERT {
+                ~&233739540775906&~: (~&7083223278816&~ gwTagSettings !== "undefined" && gwTagSettings && gwTagSettings.hideTags) ? 0 : 1
+        }
+    END TRAVERSE
+END AFFECT
+
+; The tags over a thumbnail in the Recents and Favourites bars (ContentEntriesGridItem.qml, also
+; used by the document drawer, where there is no switch and the tags stay)
+AFFECT [[10452721879859843126]]
+    TRAVERSE [[254494525842443467]]#[[7713066794115550]] > [[6502786168]]#[[233740915940651]] > [[254501108490678590]]#[[254549077212682701]] > [[14543942701415072348]]#[[12576174958781936252]]
+        LOCATE AFTER ALL
+        INSERT {
+                ~&233739540775906&~: (~&7083223278816&~ gwTagSettings !== "undefined" && gwTagSettings && gwTagSettings.hideTags) ? 0 : 1
+        }
+    END TRAVERSE
+END AFFECT

@@ -1,0 +1,61 @@
+{
+  "name": "fight",
+  "description": "Keep the fight as it goes (FIGHT shows it; hit points and conditions are kept for you). start: enemies join the fight, each with statistics from MONSTERS or CREATURES (make_creature first for any without), e.g. [\"Goblin\", \"Goblin\", \"Goblin boss\"] - two of a kind become \"Goblin\" and \"Goblin 2\"; more may join later the same way. condition: conditions put on someone or taken off - an enemy as FIGHT names it, or a character - blinded, charmed, deafened, frightened, grappled, incapacitated, invisible, paralyzed, petrified, poisoned, prone, restrained, stunned, unconscious (and raging, for a barbarian's Rage); rolls then have advantage or disadvantage as the rules say, worked out for you. exhaustion: a character gains levels of exhaustion (or loses them, with a negative amount). damage / heal: an enemy's hit points change without roll_dice (a fall, a fire, a potion it drinks); damage rolled with roll_dice comes off on its own. end: the fight is over (the enemies fled, surrendered or fell). The characters' own hit points change with update_character, as before.",
+  "internal_command": "fight",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "action": {
+        "type": "string",
+        "enum": [
+          "start",
+          "condition",
+          "exhaustion",
+          "damage",
+          "heal",
+          "end"
+        ]
+      },
+      "enemies": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "start: the enemies joining, by their monster's name"
+      },
+      "who": {
+        "type": "string",
+        "description": "condition, exhaustion, damage, heal: who it is - an enemy as FIGHT names it, or a character"
+      },
+      "add": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "condition: conditions put on them"
+      },
+      "remove": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "condition: conditions taken off them"
+      },
+      "amount": {
+        "type": "integer",
+        "description": "exhaustion: levels gained (negative: lost); damage, heal: hit points"
+      },
+      "text": {
+        "type": "string",
+        "description": "What to write on the page, a sentence. May be empty."
+      },
+      "near_y": {
+        "type": "integer",
+        "description": "How far down the 1024 px tall page the writing it is about is, in px"
+      }
+    },
+    "required": [
+      "action"
+    ]
+  }
+}

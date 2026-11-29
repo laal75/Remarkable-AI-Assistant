@@ -66,6 +66,11 @@ pub struct Config {
     /// The font notes, tables and marks are written in: "courier" (thick, typewriter-like) or
     /// "handwriting"
     pub font: String,
+    /// How letters are written: "pen" (along the middle of each, a few strokes a letter, the
+    /// way a pen writes) or "filled" (filled in exactly, many short strokes a letter: the
+    /// notebook app keeps every stroke in memory, and pages of them fill it up)
+    #[serde(default = "default_letters")]
+    pub letters: String,
     /// When an answer does not fit below the writing: shrink (write it smaller), scroll (scroll
     /// the page up to make room) or next_page (write it on the next page, a new one after the last)
     pub when_full: String,
@@ -131,6 +136,7 @@ impl Default for Config {
             refresh_after_reply: true,
             refresh_style: "area".to_string(),
             font: "courier".to_string(),
+            letters: default_letters(),
             when_full: "shrink".to_string(),
             image_url: None,
             draw_maps: true,
@@ -220,4 +226,8 @@ impl Config {
     pub fn get_test_device_model(&self) -> Option<DeviceModel> {
         self.test_device_model
     }
+}
+
+fn default_letters() -> String {
+    "pen".to_string()
 }

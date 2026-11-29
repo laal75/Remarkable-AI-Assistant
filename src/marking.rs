@@ -415,7 +415,7 @@ fn left_over_list(list: &str, lines: &[WrittenLine]) -> PlacedNote {
     let font_size = left.font_size.min(right.font_size);
     let left = below(lowest, page_left, &first.join("\n"), font_size, middle - 10, page_bottom);
     let right = below(lowest, middle + 10, &second.join("\n"), font_size, page_right, page_bottom);
-    PlacedNote { font_size, lines: left.lines.into_iter().chain(right.lines).collect() }
+    PlacedNote { font_size, lines: left.lines.into_iter().chain(right.lines).collect(), room_below: 0 }
 }
 
 /// A wrong answer's fix as it is written: with an arrow before it

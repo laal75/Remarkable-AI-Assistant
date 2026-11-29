@@ -43,6 +43,9 @@ impl StrokeTiming {
     pub fn unwatched() -> Self {
         Self {
             after_up: Duration::from_micros(900),
+            // Strokes of many points (writing along the middle of letters) are a stroke's
+            // worth of points at a time, or they overrun the device
+            points_per_pause: 16,
             ..Self::default()
         }
     }
@@ -99,6 +102,12 @@ pub enum DrawingPen {
     Fineliner,
     /// The first pen in the palette, as a medium black ballpoint
     Ballpoint,
+    /// The second pen in the palette, as a black marker: thin (0), medium (1) or thick (2)
+    Marker(u32),
+    /// The second pen, as whichever fineliner or marker suits the size of the writing (see `to_fit`)
+    ToFit,
+    /// The second pen in the palette as a black fineliner at a stroke size: medium (1) or thick (2)
+    FinelinerSized(u32),
 }
 
 impl DrawingPen {
@@ -106,8 +115,25 @@ impl DrawingPen {
         match name.to_lowercase().as_str() {
             "fineliner" => Ok(Self::Fineliner),
             "ballpoint" => Ok(Self::Ballpoint),
-            other => anyhow::bail!("Unknown pen {other}: use fineliner or ballpoint"),
+            "fit" | "marker" => Ok(Self::ToFit),
+            "marker-thin" => Ok(Self::Marker(0)),
+            "fineliner-medium" => Ok(Self::FinelinerSized(1)),
+            "fineliner-thick" => Ok(Self::FinelinerSized(2)),
+            "marker-medium" => Ok(Self::Marker(1)),
+            "marker-thick" => Ok(Self::Marker(2)),
+            other => anyhow::bail!("Unknown pen {other}: use fit (the pen to suit the writing), fineliner, fineliner-medium, fineliner-thick, ballpoint, marker-thin, marker-medium or marker-thick"),
         }
+    }
+
+    /// The pen to draw `svg` with: the fineliner or marker whose line is as wide as the strokes
+    /// of its smallest writing were when the letters were filled in, so that it looks as it did
+    /// (the medium fineliner for small notes, the markers for bigger writing); the thin
+    /// fineliner for a drawing without writing. Any other pen as it is.
+    pub fn to_fit(self, svg: &str) -> Self {
+        if self != Self::ToFit {
+            return self;
+        }
+        pen_for_writing(smallest_writing(svg))
     }
 
     /// How the pen's strokes come out, for planning a drawing.
@@ -115,6 +141,9 @@ impl DrawingPen {
         match self {
             Self::Fineliner => PenModel::FINELINER_THIN,
             Self::Ballpoint => PenModel::BALLPOINT_MEDIUM,
+            Self::Marker(size) => PenModel::marker(size),
+            Self::ToFit => PenModel::FINELINER_THIN,
+            Self::FinelinerSized(size) => PenModel::fineliner(size),
         }
     }
 
@@ -123,12 +152,50 @@ impl DrawingPen {
         let black = match self {
             Self::Fineliner => PenSetup::FINELINER_THIN,
             Self::Ballpoint => PenSetup::BALLPOINT_MEDIUM,
+            Self::Marker(size) => PenSetup { size, ..PenSetup::MARKER_THICK },
+            Self::ToFit => PenSetup::FINELINER_THIN,
+            Self::FinelinerSized(size) => PenSetup { size, ..PenSetup::FINELINER_THIN },
         };
         PenSetup {
             colour: ink.palette_place(),
             ..black
         }
     }
+}
+
+/// How wide the strokes of the writing font's letters are, as a share of its font size in
+/// virtual pixels, in the screen's pixels: bold Courier written at 18 has strokes 4 to 5 pixels wide
+pub const STROKE_PER_FONT_SIZE: f32 = 0.26;
+
+/// The pens to choose from for writing, with how wide their lines are on a Paper Pro's screen
+/// (measured): the second pen as a fineliner or a marker at each stroke size
+const PENS_FOR_WRITING: [(DrawingPen, f32); 6] = [
+    (DrawingPen::Fineliner, 2.0),
+    (DrawingPen::FinelinerSized(1), 4.5),
+    (DrawingPen::FinelinerSized(2), 6.0),
+    (DrawingPen::Marker(0), 7.5),
+    (DrawingPen::Marker(1), 13.0),
+    (DrawingPen::Marker(2), 20.0),
+];
+
+/// The pen whose line is nearest the width of the strokes of writing whose smallest letters are
+/// this big; the thin fineliner for no writing
+pub fn pen_for_writing(smallest: Option<f32>) -> DrawingPen {
+    let Some(size) = smallest else { return DrawingPen::Fineliner };
+    let wanted = size * STROKE_PER_FONT_SIZE;
+    PENS_FOR_WRITING.iter().min_by(|a, b| (a.1 - wanted).abs().total_cmp(&(b.1 - wanted).abs())).map_or(DrawingPen::Fineliner, |&(pen, _)| pen)
+}
+
+/// The font size of the smallest writing in an SVG, if it has any
+pub fn smallest_writing(svg: &str) -> Option<f32> {
+    svg.split("<text")
+        .skip(1)
+        .filter_map(|text| {
+            let tag = &text[..text.find('>')?];
+            let at = tag.find("font-size=\"")? + "font-size=\"".len();
+            tag[at..].split('"').next()?.trim_end_matches("px").trim().parse::<f32>().ok()
+        })
+        .min_by(f32::total_cmp)
 }
 
 /// How an SVG is to be drawn on a device. Working it out takes a few tenths of a
@@ -161,6 +228,23 @@ impl Drawing {
             }
         }
     }
+}
+
+/// How far the eraser end rubs out around where it is, in page pixels (measured on the Paper
+/// Pro: 3 to 5 px beyond where it went)
+pub const ERASER_REACH: f32 = 4.0;
+
+/// Where the eraser goes to rub out a rectangle (left, top, right, bottom) and nothing beside
+/// it: its reach inside each edge (a rectangle too narrow for that, along its middle). None
+/// for an empty one.
+pub fn eraser_path_within((left, top, right, bottom): (f32, f32, f32, f32)) -> Option<(f32, f32, f32, f32)> {
+    if right <= left || bottom <= top {
+        return None;
+    }
+    let inside = |from: f32, to: f32| if to - from > 2.0 * ERASER_REACH { (from + ERASER_REACH, to - ERASER_REACH) } else { ((from + to) / 2.0, (from + to) / 2.0) };
+    let (left, right) = inside(left, right);
+    let (top, bottom) = inside(top, bottom);
+    Some((left, top, right, bottom))
 }
 
 pub struct Pen {
@@ -309,17 +393,17 @@ impl Pen {
     pub fn erase_rects(&mut self, rects: &[(f32, f32, f32, f32)]) -> Result<()> {
         /// How far apart the passes are, in page pixels: well under the eraser's width
         const PASS: f32 = 3.0;
-        for &(left, top, right, bottom) in rects {
-            if right <= left || bottom <= top {
+        for &rect in rects {
+            let Some((left, top, right, bottom)) = eraser_path_within(rect) else {
                 continue;
-            }
+            };
             self.wait_while_writers_pen_is_near();
             let start = self.virtual_point_to_input((left, top));
             self.eraser_down_at(start)?;
             sleep(Duration::from_millis(8));
             let mut y = top;
             let mut rightwards = true;
-            while y <= bottom {
+            loop {
                 let (from, to) = if rightwards { (left, right) } else { (right, left) };
                 let steps = ((right - left) / 4.0).ceil().max(1.0) as usize;
                 for step in 0..=steps {
@@ -329,7 +413,18 @@ impl Pen {
                         sleep(Duration::from_millis(1));
                     }
                 }
-                y += PASS;
+                // Still at the end before turning: going straight back at speed, the tablet
+                // carries the eraser on past the turn (12 px, measured), into what is beside it
+                for _ in 0..3 {
+                    sleep(Duration::from_millis(4));
+                    self.goto_xy(self.virtual_point_to_input((to, y)))?;
+                }
+                if y >= bottom {
+                    break;
+                }
+                y = (y + PASS).min(bottom);
+                self.goto_xy(self.virtual_point_to_input((to, y)))?;
+                sleep(Duration::from_millis(4));
                 rightwards = !rightwards;
             }
             self.eraser_up()?;
@@ -888,7 +983,16 @@ impl Pen {
             }
             to_draw.retain(|&index| index != first);
         }
-        for _ in 0..ROUNDS {
+        for round in 0..ROUNDS {
+            // A stroke of many points that still does not show after being drawn again most
+            // likely did arrive, a little off where it was watched (the device smooths such
+            // strokes): drawn once more it would only come out twice
+            if round > 1 {
+                to_draw.retain(|&index| strokes[index].points.len() <= 3);
+                if to_draw.is_empty() {
+                    break;
+                }
+            }
             let started = Instant::now();
             if !self.send_watched(strokes, &to_draw, &watched, &shows)? {
                 // The screen is not showing what is drawn, so there is nothing to check
@@ -927,6 +1031,10 @@ impl Pen {
         // Strokes sent but not yet seen. At up to 16 events each they fit the kernel's
         // queue with room to spare.
         const WINDOW: usize = 48;
+        // Nor more points than that many two-point strokes have, for strokes of many points
+        // (writing along the middle of letters): sent unchecked, the queue overflows, a lift
+        // of the pen is lost, and one stroke runs on into the next
+        const POINTS_AHEAD: usize = WINDOW * 3;
         const POLL: Duration = Duration::from_micros(100);
         // Strokes with nothing to watch for are given time instead, a little more than
         // xochitl takes over a stroke
@@ -941,12 +1049,18 @@ impl Pen {
         let mut seen = 0;
         let mut stalls = 0;
         let started = Instant::now();
+        // How many points the strokes in `order` before each have, to count those ahead
+        let mut points_before = vec![0usize; order.len() + 1];
+        for (at, &index) in order.iter().enumerate() {
+            points_before[at + 1] = points_before[at] + strokes[index].points.len();
+        }
         for sent in 0..order.len() {
             if sent % 500 == 0 {
                 debug!("{} strokes sent after {:?}", sent, started.elapsed());
             }
             let mut waiting_since: Option<Instant> = None;
-            while sent - seen >= WINDOW {
+            let this_one = strokes[order[sent]].points.len();
+            while sent > seen && (sent - seen >= WINDOW || points_before[sent] - points_before[seen] + this_one > POINTS_AHEAD) {
                 // Strokes are drawn in order, so the newest that shows accounts for all before it
                 if let Some(newest_showing) = (seen..sent).rev().find(|&at| shows(order[at])) {
                     seen = newest_showing + 1;
@@ -999,7 +1113,7 @@ impl Pen {
         };
         let strokes: Vec<Stroke> = layers.iter().flat_map(|(_, strokes)| strokes.iter().cloned()).collect();
         self.tail = pen.tail;
-        let timing = StrokeTiming { after_down: Duration::from_micros(1000), after_up: Duration::from_micros(1000), pause: Duration::from_micros(1000), points_per_pause: 100 };
+        let timing = StrokeTiming { after_down: Duration::from_micros(1000), after_up: Duration::from_micros(1000), pause: Duration::from_micros(1000), points_per_pause: 16 };
         let drawn = self.draw_strokes(&strokes, &timing);
         self.tail = 0.0;
         drawn
@@ -1118,6 +1232,21 @@ impl Pen {
 }
 
 #[cfg(test)]
+mod eraser_tests {
+    use super::*;
+
+    #[test]
+    fn the_eraser_keeps_its_reach_inside_the_rectangle() {
+        let (left, top, right, bottom) = eraser_path_within((250.0, 150.0, 450.0, 210.0)).unwrap();
+        assert_eq!((left, top, right, bottom), (254.0, 154.0, 446.0, 206.0));
+        // Too low for two reaches: along its middle
+        let (_, top, _, bottom) = eraser_path_within((10.0, 100.0, 60.0, 106.0)).unwrap();
+        assert_eq!((top, bottom), (103.0, 103.0));
+        assert_eq!(eraser_path_within((10.0, 10.0, 10.0, 20.0)), None);
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -1171,5 +1300,43 @@ mod tests {
                 assert!((x - expected_x).abs() <= 1 && (y - expected_y).abs() <= 1, "{device_model:?} {point:?}");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod drawing_pen_tests {
+    use super::*;
+
+    #[test]
+    fn the_marker_is_the_second_pen_set_to_marker_at_each_size() {
+        let thin = DrawingPen::from_name("marker-thin").unwrap();
+        assert_eq!(thin.setup(Ink::Black), PenSetup { slot: 1, kind: 6, size: 0, colour: 0 });
+        assert_eq!(thin.model().rows, 7);
+        assert_eq!(DrawingPen::from_name("marker-medium").unwrap().setup(Ink::Black).size, 1);
+        assert_eq!(DrawingPen::from_name("Marker-Thick").unwrap().model().rows, 20);
+        assert!(DrawingPen::from_name("crayon").is_err());
+    }
+
+    #[test]
+    fn the_pen_suits_the_size_of_the_writing() {
+        let fit = DrawingPen::from_name("fit").unwrap();
+        assert_eq!(DrawingPen::from_name("marker").unwrap(), fit);
+        let text = |sizes: &[u32]| -> String {
+            let texts: String = sizes.iter().map(|size| format!(r#"<text x="1" y="2" font-family="F" font-size="{size}" fill="black">Hi</text>"#)).collect();
+            format!(r#"<svg width="768" height="1024">{texts}</svg>"#)
+        };
+        // Notes at the small text size, as their letters were when filled in
+        assert_eq!(fit.to_fit(&text(&[18])), DrawingPen::FinelinerSized(1));
+        assert_eq!(fit.to_fit(&text(&[22])), DrawingPen::FinelinerSized(2));
+        assert_eq!(fit.to_fit(&text(&[28])), DrawingPen::Marker(0));
+        assert_eq!(fit.to_fit(&text(&[48])), DrawingPen::Marker(1));
+        assert_eq!(fit.to_fit(&text(&[80])), DrawingPen::Marker(2));
+        assert_eq!(fit.to_fit(&text(&[8])), DrawingPen::Fineliner);
+        // The smallest writing decides
+        assert_eq!(fit.to_fit(&text(&[64, 18])), DrawingPen::FinelinerSized(1));
+        // A map with no writing: the thin fineliner, as before
+        assert_eq!(fit.to_fit(r#"<svg><rect x="1"/></svg>"#), DrawingPen::Fineliner);
+        // Other pens are left as they are
+        assert_eq!(DrawingPen::Ballpoint.to_fit(&text(&[50])), DrawingPen::Ballpoint);
     }
 }

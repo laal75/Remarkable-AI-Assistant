@@ -45,6 +45,10 @@ pub struct PenActivity {
     forget_writing: AtomicBool,
     /// When ghostwriter's current or last drawing began and ended (None while drawing)
     drawing: Mutex<(Option<SystemTime>, Option<SystemTime>)>,
+    /// The writer's pen is on the screen now
+    writing: AtomicBool,
+    /// When the writer last lifted their pen
+    last_lifted: Mutex<Option<Instant>>,
 }
 
 impl Default for PenActivity {
@@ -54,6 +58,8 @@ impl Default for PenActivity {
             interrupted: AtomicBool::new(false),
             forget_writing: AtomicBool::new(false),
             drawing: Mutex::new((None, None)),
+            writing: AtomicBool::new(false),
+            last_lifted: Mutex::new(None),
         }
     }
 }
@@ -78,6 +84,23 @@ impl PenActivity {
     /// Whether someone started writing again since this processing began
     pub fn interrupted(&self) -> bool {
         self.interrupted.load(Ordering::SeqCst)
+    }
+
+    /// Wait for the writer, who started writing again while the answer was worked out, to stop:
+    /// their pen off the screen for `quiet` (and `pen_near` saying it has moved away), for at most
+    /// `at_most`. Whether they stopped; if so, the answer may be written after all.
+    pub fn wait_for_writer(&self, quiet: Duration, at_most: Duration, pen_near: impl Fn() -> bool) -> bool {
+        let started = Instant::now();
+        while started.elapsed() < at_most {
+            let lifted = *self.last_lifted.lock().unwrap();
+            let still = !self.writing.load(Ordering::SeqCst) && lifted.is_none_or(|at| at.elapsed() >= quiet) && !pen_near();
+            if still {
+                self.interrupted.store(false, Ordering::SeqCst);
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(250));
+        }
+        false
     }
 
     /// Ghostwriter is about to draw with the pen.
@@ -285,11 +308,14 @@ pub async fn pen_pause_task(
                     }
                     if event.value() == 1 {
                         stroke = Some(vec![device_model.pen_input_to_virtual(pen_at)]);
+                        activity.writing.store(true, Ordering::SeqCst);
                         detector.pen_down();
                         if activity.is_busy() && !activity.interrupted.swap(true, Ordering::SeqCst) {
                             info!("Pen pause trigger: writing again while the last pause is being answered");
                         }
                     } else {
+                        activity.writing.store(false, Ordering::SeqCst);
+                        *activity.last_lifted.lock().unwrap() = Some(Instant::now());
                         detector.pen_up(Instant::now());
                         if let Some(points) = stroke.take() {
                             crate::marks::stroke_finished(&points);
@@ -317,6 +343,25 @@ pub async fn pen_pause_task(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_answer_waits_for_the_writer_to_stop() {
+        let activity = PenActivity::default();
+        activity.begin();
+        activity.interrupted.store(true, Ordering::SeqCst);
+        // Still writing (the pen on the screen): not stopped within the time allowed
+        activity.writing.store(true, Ordering::SeqCst);
+        assert!(!activity.wait_for_writer(Duration::from_millis(10), Duration::from_millis(300), || false));
+        assert!(activity.interrupted());
+        // Lifted, and away from the screen a moment later: stopped
+        activity.writing.store(false, Ordering::SeqCst);
+        *activity.last_lifted.lock().unwrap() = Some(Instant::now());
+        assert!(activity.wait_for_writer(Duration::from_millis(100), Duration::from_secs(2), || false));
+        assert!(!activity.interrupted());
+        // The pen hovering near the screen: not stopped yet
+        activity.interrupted.store(true, Ordering::SeqCst);
+        assert!(!activity.wait_for_writer(Duration::from_millis(10), Duration::from_millis(300), || true));
+    }
 
     const PAUSE: Duration = Duration::from_secs(4);
 

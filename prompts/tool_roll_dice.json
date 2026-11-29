@@ -44,10 +44,11 @@
                 "damage",
                 "initiative",
                 "spell",
+                "special",
                 "death_save",
                 "plain"
               ],
-              "description": "check: a skill or ability check; save: a saving throw; attack: an attack roll (its damage rolled too on a hit); damage: damage alone (e.g. a spell, a fall, or \"critical\"); initiative; spell: a spell cast (give spell; its attack or the targets' saving throw, damage or healing are worked out from the rules, and the slot spent); death_save: a character at 0 hit points rolls a death saving throw (a d20 alone: it is kept on the character); plain: just the dice"
+              "description": "check: a skill or ability check; save: a saving throw; attack: an attack roll (its damage rolled too on a hit); damage: damage alone (e.g. a spell, a fall, or \"critical\"); initiative; spell: a spell cast (give spell; its attack or the targets' saving throw, damage or healing are worked out from the rules, and the slot spent); special: a monster's special ability with a saving throw (a breath weapon, a glare - as its statistics give it, with weapon its name): the target's save, its damage and condition, and its recharge, worked out for you; death_save: a character at 0 hit points rolls a death saving throw (a d20 alone: it is kept on the character); plain: just the dice"
             },
             "character": {
               "type": "string",
@@ -63,7 +64,7 @@
             },
             "weapon": {
               "type": "string",
-              "description": "For an attack or damage: the weapon or attack, e.g. \"Claymore\", \"Scimitar\", \"rock\" (improvised), \"unarmed\""
+              "description": "For an attack or damage: the weapon or attack, e.g. \"Claymore\", \"Scimitar\", \"rock\" (improvised), \"unarmed\". A monster with Multiattack: \"multiattack\" (or leave it out) to make all its attacks at once. For special: the ability's name."
             },
             "against": {
               "type": "string",
@@ -96,6 +97,18 @@
             "smite": {
               "type": "boolean",
               "description": "For a paladin's attack: Divine Smite on a hit (from paladin level 2; spends a spell slot: 2d8 radiant with a level 1 slot, +1d8 a level higher, +1d8 against undead and fiends)"
+            },
+            "cover": {
+              "type": "string",
+              "enum": [
+                "half",
+                "three-quarters"
+              ],
+              "description": "Cover between the attacker and the target (a low wall, a tree trunk: half, +2 AC; an arrow slit: three-quarters, +5 AC). A target behind total cover cannot be attacked."
+            },
+            "long_range": {
+              "type": "boolean",
+              "description": "A ranged attack beyond the weapon's normal range (disadvantage)"
             }
           },
           "required": [

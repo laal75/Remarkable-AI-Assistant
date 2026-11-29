@@ -5,19 +5,69 @@
   "parameters": {
     "type": "object",
     "properties": {
-      "name": {"type": "string", "description": "The character's name, as in CHARACTERS"},
-      "text": {"type": "string", "description": "A sentence or two to write on the page about it"},
-      "near_y": {"type": "integer", "description": "How far down the 1024 px tall page the player's answer is, in px"},
+      "name": {
+        "type": "string",
+        "description": "The character's name, as in CHARACTERS"
+      },
+      "text": {
+        "type": "string",
+        "description": "A sentence or two to write on the page about it. Never tell the hit die's roll or the new hit points here: the die is rolled after you write, and the real result is written for you after your text."
+      },
+      "near_y": {
+        "type": "integer",
+        "description": "How far down the 1024 px tall page the player's answer is, in px"
+      },
       "ability_increases": {
         "type": "array",
         "description": "Only at a level with an ability score improvement, as the player chose: +2 to one ability, or +1 to two",
-        "items": {"type": "object", "properties": {"ability": {"type": "string", "description": "STR, DEX, CON, INT, WIS or CHA"}, "amount": {"type": "integer"}}, "required": ["ability", "amount"]}
+        "items": {
+          "type": "object",
+          "properties": {
+            "ability": {
+              "type": "string",
+              "description": "STR, DEX, CON, INT, WIS or CHA"
+            },
+            "amount": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "ability",
+            "amount"
+          ]
+        }
       },
-      "feat": {"type": "string", "description": "A feat the player took in place of the ability score improvement"},
-      "subclass": {"type": "string", "description": "The subclass the player chose, at the level it is chosen"},
-      "features": {"type": "array", "items": {"type": "string"}, "description": "The class's new features at this level, a few words each"},
-      "hit_points": {"type": "string", "enum": ["roll", "average"], "description": "Whether the player rolls their hit die or takes the average (roll if they did not say)"}
+      "feat": {
+        "type": "string",
+        "description": "A feat the player took in place of the ability score improvement"
+      },
+      "subclass": {
+        "type": "string",
+        "description": "The subclass the player chose, at the level it is chosen"
+      },
+      "features": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "The class's new features at this level, a few words each"
+      },
+      "hit_points": {
+        "type": "string",
+        "enum": [
+          "roll",
+          "average"
+        ],
+        "description": "Whether the player rolls their hit die or takes the average (roll if they did not say)"
+      },
+      "reroll_hit_points": {
+        "type": "boolean",
+        "description": "Only this, with the name: the player rolls the hit die of the level they just gained again (if you allow it; once). The old roll's hit points are taken off and the new roll's given, for real. Never roll it with roll_dice, and never say the result yourself."
+      }
     },
-    "required": ["name", "features"]
+    "required": [
+      "name",
+      "features"
+    ]
   }
 }

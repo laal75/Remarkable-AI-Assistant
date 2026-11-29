@@ -11,6 +11,10 @@
 #                           it reads, and the loop ends ten seconds after the last touch
 #   systop sort cpu|mem     what the background loop sorts the programs by
 #   systop stop             end the background loop
+#   systop free [check]     give back the memory the notebook app (xochitl) has gathered, by
+#                           restarting it two seconds on (as at boot, with its extensions);
+#                           refused while the notebook assistant is writing. "check" only says
+#                           what it would do.
 #
 # The view reads the file rather than running this each time: a reading takes about half a
 # second, which would hold up the screen.
@@ -140,6 +144,7 @@ json() {
             rss[n] = f[22] * page_kb
             used[n] = (pid in last) ? jiffies - last[pid] : 0
             if (used[n] < 0) used[n] = 0
+            if (name == "xochitl" && !ui_mem) ui_mem = rss[n]
             guard[n] = (pid <= 2 || pid == self || index(protected, " " name " ") > 0 || name == "awk" || name == "cat" || name == "systop") ? "true" : "false"
         }
         END {
@@ -150,7 +155,7 @@ json() {
             printf "{\"cpu\":%.1f,\"cores\":%d,\"load\":\"%s %s %s\",\"uptime\":%d,", busy, cores, l[1], l[2], l[3], u[1]
             printf "\"mem_total\":%d,\"mem_available\":%d,\"swap_total\":%d,\"swap_free\":%d,", mem["MemTotal:"], mem["MemAvailable:"], mem["SwapTotal:"], mem["SwapFree:"]
             printf "\"battery\":%d,\"battery_status\":\"%s\",\"pen\":%d,\"pen_present\":%s,", battery, esc(battery_status), pen, (pen_present == "1" ? "true" : "false")
-            printf "\"cpu_temp\":%.1f,\"battery_temp\":%.1f,\"programs\":%d,\"disks\":[", cpu_temp / 1000, battery_temp / 1000, n
+            printf "\"cpu_temp\":%.1f,\"battery_temp\":%.1f,\"programs\":%d,\"ui_mem\":%d,\"disks\":[", cpu_temp / 1000, battery_temp / 1000, n, ui_mem
             dn = split(disks, d, " ")
             for (i = 1; i + 2 <= dn; i += 3) printf "%s{\"mount\":\"%s\",\"size\":%d,\"used\":%d}", (i > 1 ? "," : ""), esc(d[i]), d[i + 1], d[i + 2]
             printf "],\"sort\":\"%s\",\"list\":[", sort_by
@@ -170,6 +175,34 @@ json() {
             print "]}"
         }'
     mv "$SAMPLE.new" "$SAMPLE"
+}
+
+# The notebook app's memory, in kB
+ui_memory() {
+    pid=$(pidof xochitl | cut -d ' ' -f 1)
+    [ -n "$pid" ] && awk '/^VmRSS/ { print $2 }' "/proc/$pid/status" 2>/dev/null || echo 0
+}
+
+free_memory() {
+    # Not while the notebook assistant is writing on the page: it would stop half way
+    state=$(cat "${GHOSTWRITER_STATE:-/tmp/ghostwriter-state}" 2>/dev/null)
+    case "$state" in
+        busy*) echo '{"ok":false,"why":"The notebook assistant is writing: try again when it has finished"}'; return 1 ;;
+    esac
+    mb=$(( $(ui_memory) / 1024 ))
+    if [ "$1" = check ]; then
+        echo "{\"ok\":true,\"why\":\"Would restart the notebook app, giving back about $mb MB\"}"
+        return 0
+    fi
+    echo "{\"ok\":true,\"why\":\"Restarting the notebook app to give back about $mb MB: back in about 15 seconds\"}"
+    # The view's background loop ends with it
+    pid=$(cat "$PIDFILE" 2>/dev/null)
+    rm -f "$PIDFILE" "$ALIVE"
+    watching "$pid" && kill "$pid" 2>/dev/null
+    # A moment on, so that this answer reaches the view first; --no-block, as this very
+    # command is one of the notebook app's own and goes with it
+    ( sleep 2; systemctl --no-block restart xochitl ) < /dev/null > /dev/null 2>&1 &
+    return 0
 }
 
 end_program() {
@@ -221,6 +254,7 @@ watch() {
 case "$1" in
     json) json "$2" ;;
     end) end_program "$2" ;;
+    free) free_memory "$2" ;;
     sort)
         case "$2" in cpu|mem) echo "$2" > "$SORT" ;; *) echo "sort: cpu or mem" >&2; exit 1 ;; esac
         echo '{"ok":true}'
@@ -240,5 +274,5 @@ case "$1" in
         watching "$pid" && kill "$pid" 2>/dev/null
         echo '{"ok":true}'
         ;;
-    *) echo "usage: systop json [cpu|mem] | end <pid> | start [cpu|mem] | sort cpu|mem | stop" >&2; exit 1 ;;
+    *) echo "usage: systop json [cpu|mem] | end <pid> | free [check] | start [cpu|mem] | sort cpu|mem | stop" >&2; exit 1 ;;
 esac

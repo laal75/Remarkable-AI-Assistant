@@ -57,6 +57,18 @@ impl PenModel {
     /// the last of them.
     pub const BALLPOINT_MEDIUM: Self = Self { rows: 3, tail: 0.3 };
 
+    /// The fineliner at a stroke size: 0 thin, 1 medium, 2 thick. Measured on a Paper Pro:
+    /// lines 2, about 4 to 5, and about 6 pixels wide
+    pub fn fineliner(size: u32) -> Self {
+        Self { rows: [2, 4, 6][size.min(2) as usize], tail: 0.0 }
+    }
+
+    /// The marker at a stroke size: 0 thin, 1 medium, 2 thick. Measured on a Paper Pro: lines
+    /// about 7, 13 and 20 pixels wide, their edges a little ragged
+    pub fn marker(size: u32) -> Self {
+        Self { rows: [7, 13, 20][size.min(2) as usize], tail: 0.0 }
+    }
+
     /// How far a stroke's ink carries on past each of its ends, in pixels.
     pub(crate) const PAST_END: f32 = 1.0;
 
@@ -323,6 +335,84 @@ pub fn plan_drawing(svg_data: &str, page_size: (u32, u32), pen: &PenModel) -> Re
     DrawingInParts::new(page_size).plan_more(svg_data, pen)
 }
 
+/// Whether text is written along the middle of each letter, as a pen writes, rather than its
+/// letters filled in with bars: a few strokes a letter instead of dozens (see `text_strokes`)
+static LETTERS_ALONG_THE_MIDDLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// Write text along the middle of its letters (`letters` "pen", the default), or fill them in
+/// (`letters` "filled")
+pub fn set_letters(letters: &str) {
+    let filled = letters.trim().eq_ignore_ascii_case("filled");
+    LETTERS_ALONG_THE_MIDDLE.store(!filled, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn letters_along_the_middle() -> bool {
+    LETTERS_ALONG_THE_MIDDLE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The kinds of element that draw something other than text
+const NOT_TEXT: [&str; 9] = ["rect", "circle", "ellipse", "line", "polyline", "polygon", "path", "image", "use"];
+
+/// The SVG with only its text (`text`) or with everything but its text (not `text`), for telling
+/// which of its ink is writing. Groups and their placing are kept. None if it has no text.
+pub fn split_text(svg: &str, text: bool) -> Option<String> {
+    if !svg.contains("<text") {
+        return None;
+    }
+    let names: Vec<&str> = if text { NOT_TEXT.to_vec() } else { vec!["text"] };
+    let mut out = String::with_capacity(svg.len());
+    let mut rest = svg;
+    while let Some(start) = rest.find('<') {
+        out.push_str(&rest[..start]);
+        rest = &rest[start..];
+        let name_end = rest[1..].find(|c: char| c.is_whitespace() || c == '/' || c == '>').map_or(rest.len(), |end| end + 1);
+        let name = &rest[1..name_end];
+        let Some(tag_end) = rest.find('>') else { break };
+        if names.contains(&name) {
+            let self_closing = rest[..tag_end].ends_with('/');
+            let element_end = if self_closing {
+                tag_end + 1
+            } else {
+                let closing = format!("</{name}>");
+                rest.find(&closing).map_or(tag_end + 1, |at| at + closing.len())
+            };
+            rest = &rest[element_end..];
+        } else {
+            out.push_str(&rest[..=tag_end]);
+            rest = &rest[tag_end + 1..];
+        }
+    }
+    out.push_str(rest);
+    Some(out)
+}
+
+/// Which pixels of a page of `inks` are writing: inked by the SVG's text and by nothing else in
+/// it. None when there is no text, or it cannot be told.
+fn writing_in(svg_data: &str, page_size: (u32, u32), inks: &[Option<Ink>]) -> Option<Vec<bool>> {
+    let alpha = |svg: Option<String>| -> Option<Vec<bool>> {
+        match svg {
+            None => Some(vec![false; inks.len()]),
+            Some(svg) => {
+                let tree = parse_svg(&svg).ok()?;
+                let rendered = render_tree(&tree, page_size.0, page_size.1).ok()?;
+                Some(rendered.pixels().iter().map(|pixel| pixel.alpha() >= 128).collect())
+            }
+        }
+    };
+    let text = alpha(Some(split_text(svg_data, true)?))?;
+    let other = alpha(split_text(svg_data, false))?;
+    Some(inks.iter().zip(text.iter().zip(&other)).map(|(ink, (&text, &other))| ink.is_some() && text && !other).collect())
+}
+
+/// Where an SVG's text puts ink, `scale` times finer than a page of `page_size` pixels: rows
+/// of points, each true where it is inked
+fn text_finer(svg_data: &str, page_size: (u32, u32), scale: usize) -> Option<(usize, Vec<bool>)> {
+    let tree = parse_svg(&split_text(svg_data, true)?).ok()?;
+    let width = page_size.0 as usize * scale;
+    let rendered = render_tree(&tree, width as u32, page_size.1 * scale as u32).ok()?;
+    Some((width, rendered.pixels().iter().map(|pixel| pixel.alpha() >= 128).collect()))
+}
+
 /// A drawing that is planned a part at a time, as its SVG arrives: first what the
 /// first few elements call for, then what a longer run of them adds to that, and so
 /// on until the whole SVG has been planned.
@@ -330,6 +420,8 @@ pub struct DrawingInParts {
     page_size: (u32, u32),
     /// The pixels that the parts planned so far had ink on. Empty before the first part.
     planned: Vec<bool>,
+    /// Whether writing is written along the middle of its letters, as set when it was begun
+    letters_along_the_middle: bool,
 }
 
 impl DrawingInParts {
@@ -337,7 +429,13 @@ impl DrawingInParts {
         Self {
             page_size,
             planned: Vec::new(),
+            letters_along_the_middle: letters_along_the_middle(),
         }
+    }
+
+    /// The same, its letters filled in whatever the setting
+    pub fn with_letters_filled(page_size: (u32, u32)) -> Self {
+        Self { letters_along_the_middle: false, ..Self::new(page_size) }
     }
 
     /// Whether any part has been planned yet.
@@ -399,6 +497,16 @@ impl DrawingInParts {
             new
         };
 
+        // Writing is written along the middle of its letters, not filled in with the rest
+        let mut inks = inks;
+        let writing: Option<Vec<Option<Ink>>> = self.letters_along_the_middle.then(|| writing_in(svg_data, page_size, &inks)).flatten().map(|writing| {
+            writing
+                .iter()
+                .zip(inks.iter_mut())
+                .map(|(&is_writing, ink)| if is_writing { ink.take() } else { None })
+                .collect()
+        });
+
         // A line is only followed where it shows: not where something else is drawn over it
         let ink_at = |(x, y): Point| {
             let (x, y) = (x.floor(), y.floor());
@@ -418,9 +526,47 @@ impl DrawingInParts {
             called_for[ink as usize] = Some((left.min(x), top.min(y), right.max(x), bottom.max(y)));
         }
 
+        // Where each ink's writing is, the same way
+        let mut written_in: [Option<(usize, usize, usize, usize)>; Ink::ALL.len()] = [None; Ink::ALL.len()];
+        if let Some(writing) = &writing {
+            for (index, ink) in writing.iter().enumerate().filter_map(|(index, ink)| Some((index, (*ink)?))) {
+                let (x, y) = (index % width, index / width);
+                let (left, top, right, bottom) = written_in[ink as usize].unwrap_or((x, y, x, y));
+                written_in[ink as usize] = Some((left.min(x), top.min(y), right.max(x), bottom.max(y)));
+            }
+        }
+
+        // The writing traced finer than the screen's pixels, so that small letters keep their shape
+        let finer = writing.as_ref().and_then(|_| text_finer(svg_data, page_size, crate::text_strokes::FINER));
+
         let mut layers = Vec::new();
         for ink in Ink::ALL {
+            let mut strokes: Vec<Stroke> = Vec::new();
+            if let (Some(writing), Some((left, top, right, bottom))) = (&writing, written_in[ink as usize]) {
+                let cells: Vec<Vec<bool>> = (top..=bottom).map(|y| (left..=right).map(|x| writing[y * width + x] == Some(ink)).collect()).collect();
+                let lines = match &finer {
+                    Some((finer_width, text)) => {
+                        let scale = crate::text_strokes::FINER;
+                        // The finer points of this ink's writing: inked by the text, in a pixel of it
+                        let finer_cells: Vec<Vec<bool>> = (top * scale..(bottom + 1) * scale)
+                            .map(|y| (left * scale..(right + 1) * scale).map(|x| text[y * finer_width + x] && writing[(y / scale) * width + x / scale] == Some(ink)).collect())
+                            .collect();
+                        crate::text_strokes::along_the_middle(&finer_cells, (left * scale, top * scale), pen.rows as f32, scale)
+                    }
+                    None => crate::text_strokes::along_the_middle(&cells, (left, top), pen.rows as f32, 1),
+                };
+                // One letter at a time, in reading order
+                let grid = Grid { width: right - left + 1, height: bottom - top + 1, cells: cells.into_iter().flatten().collect() };
+                let ends: Vec<Segment> = lines.iter().map(|line| ((line[0].0 - left as f32, line[0].1 - top as f32), (line[line.len() - 1].0 - left as f32, line[line.len() - 1].1 - top as f32))).collect();
+                for index in drawing_order(&ends, &grid) {
+                    strokes.push(Stroke { points: lines[index].iter().map(|&point| to_virtual(point)).collect(), pressure: FULL_PRESSURE });
+                }
+                debug!("{} strokes along the middle of the writing in {:?}", strokes.len(), ink);
+            }
             let Some((left, top, right, bottom)) = called_for[ink as usize] else {
+                if !strokes.is_empty() {
+                    layers.push((ink, strokes));
+                }
                 continue;
             };
             let of_this_ink = Grid {
@@ -431,16 +577,13 @@ impl DrawingInParts {
                     .collect(),
             };
             let lines: Vec<Segment> = lines.iter().filter(|line| line.0 == ink).map(|line| line.1).collect();
-            let strokes = plan_one_ink(&of_this_ink, (left, top), lines, page_size, pen);
+            let bars = plan_one_ink(&of_this_ink, (left, top), lines, page_size, pen);
+            debug!("{} strokes in {:?}, after {:?}", bars.len(), ink, started.elapsed());
+            strokes.extend(bars.into_iter().map(|(from, to)| Stroke {
+                points: vec![to_virtual(from), to_virtual(to)],
+                pressure: FULL_PRESSURE,
+            }));
             if !strokes.is_empty() {
-                debug!("{} strokes in {:?}, after {:?}", strokes.len(), ink, started.elapsed());
-                let strokes = strokes
-                    .into_iter()
-                    .map(|(from, to)| Stroke {
-                        points: vec![to_virtual(from), to_virtual(to)],
-                        pressure: FULL_PRESSURE,
-                    })
-                    .collect();
                 layers.push((ink, strokes));
             }
         }
@@ -847,46 +990,81 @@ fn simplify(path: &[Point], tolerance: f32) -> Vec<Point> {
 /// device draws the two sides of a stroke a pixel out of step with each other.
 pub fn watch_pixels(strokes: &[Stroke], page_size: (u32, u32), pen: &PenModel) -> Vec<Option<(u32, u32)>> {
     let width = page_size.0 as usize;
-    let ends = |stroke: &Stroke| match (stroke.points.first(), stroke.points.last()) {
-        (Some(&first), Some(&last)) => Some((to_pixels(first, page_size), to_pixels(last, page_size))),
-        _ => None,
-    };
+    // A stroke's straight pieces, in pixels: one for a stroke of two points, more for one that
+    // follows a letter's curves
+    let pieces = |stroke: &Stroke| -> Vec<Segment> { stroke.points.windows(2).map(|pair| (to_pixels(pair[0], page_size), to_pixels(pair[1], page_size))).collect() };
 
     // How many strokes touch each pixel
     let mut times_touched = vec![0u8; width * page_size.1 as usize];
-    for (from, to) in strokes.iter().filter_map(ends) {
-        for_each_pixel_near(from, to, page_size, pen, PenModel::soft_edge(from, to), |x, y, _, _| {
-            let count = &mut times_touched[y * width + x];
-            *count = count.saturating_add(1);
-        });
+    for stroke in strokes {
+        let mut touched = std::collections::HashSet::new();
+        for (from, to) in pieces(stroke) {
+            for_each_pixel_near(from, to, page_size, pen, PenModel::soft_edge(from, to), |x, y, _, _| {
+                touched.insert(y * width + x);
+            });
+        }
+        for at in touched {
+            times_touched[at] = times_touched[at].saturating_add(1);
+        }
     }
 
     let mut touched_before = vec![false; times_touched.len()];
     strokes
         .iter()
         .map(|stroke| {
-            let (from, to) = ends(stroke)?;
+            let pieces = pieces(stroke);
+            if pieces.is_empty() {
+                return None;
+            }
+            let lengths: Vec<f32> = pieces.iter().map(|(from, to)| (to.0 - from.0).hypot(to.1 - from.1)).collect();
+            let total: f32 = lengths.iter().sum::<f32>().max(f32::EPSILON);
             // The best pixel is this stroke's alone, and halfway along
             let mut best = None;
             let mut best_rank = (true, f32::INFINITY);
-            for_each_pixel_near(from, to, page_size, pen, 0.0, |x, y, from_line, along| {
-                // Pixels the pen is sure to ink black: those along the middle of its line.
-                // A pen that starts its strokes thin (the kind that needs a tail) is only
-                // sure of them past the first third.
-                let on_the_middle = from_line <= 0.6;
-                let past_thin_start = pen.tail == 0.0 || along >= 0.35;
-                if touched_before[y * width + x] || !on_the_middle || !past_thin_start || along <= 0.0 || along >= 1.0 {
-                    return;
-                }
-                let rank = (times_touched[y * width + x] > 1, (along - 0.5).abs());
-                if rank < best_rank {
-                    best_rank = rank;
-                    best = Some((x as u32, y as u32));
-                }
-            });
-            for_each_pixel_near(from, to, page_size, pen, PenModel::soft_edge(from, to), |x, y, _, _| {
-                touched_before[y * width + x] = true;
-            });
+            // Where a stroke bends, the device smooths it, and its line can pass a pixel off
+            // where it was planned: a piece in line with those either side is surer
+            let heading = |(from, to): Segment| (to.1 - from.1).atan2(to.0 - from.0);
+            let bend = |a: Segment, b: Segment| {
+                let turn = (heading(b) - heading(a)).abs().to_degrees();
+                if turn > 180.0 { 360.0 - turn } else { turn }
+            };
+            let bent: Vec<bool> = (0..pieces.len())
+                .map(|at| (at > 0 && bend(pieces[at - 1], pieces[at]) > 20.0) || (at + 1 < pieces.len() && bend(pieces[at], pieces[at + 1]) > 20.0))
+                .collect();
+            let mut before = 0.0;
+            for ((&(from, to), &length), &bent) in pieces.iter().zip(&lengths).zip(&bent) {
+                for_each_pixel_near(from, to, page_size, pen, 0.0, |x, y, from_line, along| {
+                    // Pixels the pen is sure to ink black: those along the middle of its line.
+                    // A pen that starts its strokes thin (the kind that needs a tail) is only
+                    // sure of them past the first third.
+                    let along_stroke = (before + along.clamp(0.0, 1.0) * length) / total;
+                    // On a stroke of many points, right on its line
+                    let on_the_middle = from_line <= if pieces.len() > 1 { 0.35 } else { 0.6 };
+                    let past_thin_start = pen.tail == 0.0 || along_stroke >= 0.35;
+                    if touched_before[y * width + x] || !on_the_middle || !past_thin_start || along < 0.0 || along > 1.0 || along_stroke <= 0.0 || along_stroke >= 1.0 {
+                        return;
+                    }
+                    // A stroke of many points is watched near its start: the device smooths its
+                    // path as it goes, and further along its line can lie a few pixels inside
+                    // its curves
+                    let rank = if pieces.len() > 1 {
+                        let from_start = before + along.clamp(0.0, 1.0) * length;
+                        (times_touched[y * width + x] > 1 || !(2.0..=7.0).contains(&from_start) || bent, (from_start - 4.0).abs())
+                    } else {
+                        (times_touched[y * width + x] > 1, (along_stroke - 0.5).abs())
+                    };
+                    if rank < best_rank {
+                        best_rank = rank;
+                        best = Some((x as u32, y as u32));
+                    }
+                });
+                before += length;
+            }
+            for &(from, to) in &pieces {
+                for_each_pixel_near(from, to, page_size, pen, PenModel::soft_edge(from, to), |x, y, _, _| {
+                    touched_before[y * width + x] = true;
+                });
+            }
 
             best
         })

@@ -33,6 +33,30 @@ pub struct PlayState {
     pub dead: bool,
     /// Spell slots spent, of levels 1 to 9, back on a long rest (a warlock's on a short one too)
     pub spell_slots_spent: [u32; 9],
+    /// Conditions on them now (prone, frightened, poisoned...), as the rules name them
+    pub conditions: Vec<String>,
+    /// Levels of exhaustion, 0 to 6 (a long rest takes one away)
+    pub exhaustion: u32,
+    /// Uses of their class's limited features spent (Lay on Hands' hit points, Divine Sense...),
+    /// back on a short or long rest as each feature has it
+    pub used: std::collections::BTreeMap<String, u32>,
+    /// The spell they are concentrating on, if any
+    pub concentrating: Option<String>,
+    /// The hit points the hit die gave at their last level up: for a re-roll
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub level_hit_points: Option<LevelHitPoints>,
+}
+
+/// The hit points the hit die gave at a level up (the die and Constitution, times any house
+/// rule), and whether it has been re-rolled
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LevelHitPoints {
+    pub level: u32,
+    pub from_die: i32,
+    /// "rolled 1 on a d10", "average"
+    pub how: String,
+    pub rerolled: bool,
 }
 
 /// The death saving throws of a character at 0 hit points
@@ -545,6 +569,27 @@ impl Shop {
         }
     }
 
+    /// Its stock, the first time it is seen: once it has some, it keeps it (things run out and
+    /// come back as it restocks, and new things come in with update_shop), so a shop shown again
+    /// is the same shop. Whether `stock` was taken.
+    pub fn stock_first_time(&mut self, stock: &[StockItem]) -> bool {
+        if !self.stock.is_empty() || stock.is_empty() {
+            return false;
+        }
+        self.stock = stock.to_vec();
+        true
+    }
+
+    /// Why the party cannot go in and trade today, said plainly, if they cannot: it is shut (a
+    /// festival, outside its hours) or will not trade with them. Then its stock is not shown.
+    pub fn turned_away(&self) -> Option<String> {
+        if let Some(why) = &self.terms.closed {
+            return Some(format!("{} is {why}. The door is barred: you can't go in or buy anything until it opens again.", self.name));
+        }
+        let why = self.terms.refuses.as_ref()?;
+        Some(format!("{} won't let you in to trade: {}.", self.name, why.trim_end_matches('.')))
+    }
+
     /// The shop, for the model: who, how they stand, and the stock at today's prices
     pub fn for_prompt(&self) -> String {
         let stock: Vec<String> = self
@@ -623,6 +668,27 @@ pub fn find_shop<'a>(shops: &'a mut [Shop], name: &str) -> Option<&'a mut Shop> 
     })
 }
 
+/// Which of these is the shop the model means, by its name or else by its seller's ("Brenna's
+/// Forge", or "the smithy" sold by "Brenna Ironhand"): so that a shop met before is not made
+/// again, with new stock, under another name
+pub fn known_shop(shops: &[Shop], name: &str, seller: &str) -> Option<usize> {
+    let mut shops = shops.to_vec();
+    if let Some(found) = find_shop(&mut shops, name) {
+        let found = found.name.clone();
+        return shops.iter().position(|shop| shop.name == found);
+    }
+    // The seller's name only, not how they are described ("Brenna Ironhand, a dwarf smith")
+    let name_of = |seller: &str| simple_name(seller.split([',', '(', ';']).next().unwrap_or("").trim());
+    let wanted = name_of(seller);
+    if wanted.chars().filter(|c| c.is_alphabetic()).count() < 3 {
+        return None;
+    }
+    shops.iter().position(|shop| {
+        let theirs = name_of(&shop.seller);
+        !theirs.is_empty() && (theirs == wanted || contains_words(&theirs, &wanted) || contains_words(&wanted, &theirs))
+    })
+}
+
 /// One thing bought or sold: what, and the price the model gave (used if the rules have none)
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Deal {
@@ -664,6 +730,8 @@ pub struct Change {
     pub stabilised: bool,
     /// A spell slot of this level spent (a spell cast without a roll: Shield, Bless)
     pub spell_slot: Option<u32>,
+    /// The spell they were concentrating on ends (its time is up, or they let it go)
+    pub ends_concentration: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -686,7 +754,42 @@ pub struct LevelUp {
     pub average_hit_points: bool,
 }
 
+/// What the model wrote for a level up, without the sentences that tell of the hit die's roll or
+/// the hit points it gives: it wrote them before the die was rolled ("The d10 stops on a 7")
+pub fn without_hit_point_guesses(text: &str) -> String {
+    let guesses = |sentence: &str| {
+        let lower = sentence.to_lowercase();
+        let words: Vec<&str> = lower.split(|c: char| !c.is_alphanumeric()).filter(|word| !word.is_empty()).collect();
+        let die = words.iter().any(|word| word.len() > 1 && word.starts_with('d') && word[1..].chars().all(|c| c.is_ascii_digit()));
+        die || lower.contains("hit point") || words.iter().any(|word| matches!(*word, "hp" | "roll" | "rolls" | "rolled" | "rolling" | "clatters" | "die" | "dice"))
+    };
+    let mut kept = String::new();
+    let mut sentence = String::new();
+    for c in text.chars() {
+        sentence.push(c);
+        if matches!(c, '.' | '!' | '?' | '\n') {
+            if !guesses(&sentence) {
+                kept.push_str(&sentence);
+            }
+            sentence.clear();
+        }
+    }
+    if !sentence.trim().is_empty() && !guesses(&sentence) {
+        kept.push_str(&sentence);
+    }
+    kept.trim().to_string()
+}
+
 impl Character {
+    /// Whether they wear armour (not only a shield)
+    pub fn wears_armour(&self) -> bool {
+        const ARMOUR: [&str; 12] = ["padded", "leather", "hide", "chain shirt", "scale mail", "breastplate", "half plate", "ring mail", "chain mail", "splint", "plate", "armor"];
+        self.request.equipment.iter().any(|item| {
+            let item = item.to_lowercase().replace("armour", "armor");
+            !item.contains("shield") && ARMOUR.iter().any(|armour| item.contains(armour))
+        })
+    }
+
     pub fn hit_points_now(&self) -> i32 {
         if self.state.dead {
             return 0;
@@ -894,6 +997,7 @@ impl Character {
                 done.push(format!("{} is dead: no damage or healing reaches them now", self.request.name));
             }
         } else {
+            let concentrating = self.state.concentrating.clone();
             if change.damage > 0 {
                 let mut damage = change.damage;
                 let temporary = self.state.temporary_hit_points.min(damage);
@@ -918,6 +1022,25 @@ impl Character {
                             self.state.stable = false;
                             done.push(format!("{} drops to 0 hit points: UNCONSCIOUS and dying, making death saving throws", self.request.name));
                         }
+                    }
+                }
+            }
+            // Hurt while concentrating on a spell: a Constitution save to keep it
+            if let (Some(spell), true) = (concentrating, change.damage > 0) {
+                if self.hit_points_now() == 0 {
+                    self.state.concentrating = None;
+                    done.push(format!("concentration on {spell} ends: they are down"));
+                } else {
+                    let dc = (change.damage / 2).max(10);
+                    let bonus = self.save_bonus(2).0;
+                    let die = roll_die(20) as i32;
+                    let total = die + bonus;
+                    let save = format!("CON save d20: {die}, {bonus:+} = {total} against DC {dc}");
+                    if total >= dc {
+                        done.push(format!("concentration on {spell} kept ({save})"));
+                    } else {
+                        self.state.concentrating = None;
+                        done.push(format!("concentration on {spell} LOST ({save})"));
                     }
                 }
             }
@@ -965,6 +1088,9 @@ impl Character {
                 } else {
                     done.push("short rest".to_string());
                 }
+                if let Some(back) = self.refill_resources(false) {
+                    done.push(back);
+                }
             }
             Some(Rest::Long) if self.state.dead => {}
             Some(Rest::Long) => {
@@ -975,8 +1101,22 @@ impl Character {
                 self.state.temporary_hit_points = 0;
                 self.state.hit_dice_spent = self.state.hit_dice_spent.saturating_sub((self.request.level / 2).max(1));
                 done.push("long rest: hit points back to full".to_string());
+                if self.state.exhaustion > 0 {
+                    self.state.exhaustion -= 1;
+                    done.push(format!("exhaustion down to {}", self.state.exhaustion));
+                }
+                self.state.conditions.retain(|condition| condition == "petrified");
+                self.state.concentrating = None;
+                if let Some(back) = self.refill_resources(true) {
+                    done.push(back);
+                }
             }
             None => {}
+        }
+        if change.ends_concentration {
+            if let Some(spell) = self.state.concentrating.take() {
+                done.push(format!("{spell} ends: no longer concentrating"));
+            }
         }
         if let Some(level) = change.spell_slot {
             match self.spend_spell_slot(level) {
@@ -1163,7 +1303,18 @@ impl Character {
     pub fn next_level_brings(&self) -> String {
         let next = self.request.level + 1;
         let die = hit_die(&self.request.class);
-        let mut brings = vec![format!("hit points: roll a d{die} or take {} (plus Constitution modifier)", die / 2 + 1)];
+        let times = self.hit_point_multiplier.max(1);
+        let mut brings = vec![if times > 1 {
+            format!(
+                "hit points: roll a d{die} or take {} (plus Constitution modifier), times {times} under the house rule - {} to {} rolled, or {} for the average",
+                die / 2 + 1,
+                times,
+                die as i32 * times,
+                (die / 2 + 1) as i32 * times
+            )
+        } else {
+            format!("hit points: roll a d{die} or take {} (plus Constitution modifier)", die / 2 + 1)
+        }];
         if improves_abilities_at(&self.request.class, next) {
             brings.push("an ability score improvement: +2 to one ability or +1 to two (none above 20), or a feat".to_string());
         }
@@ -1178,6 +1329,39 @@ impl Character {
     }
 
     /// Go up a level, as the player chose. What was done.
+    /// The hit die of the level just gained rolled again (when the game master allows it, once):
+    /// what it gave is taken off, and the new roll's given instead
+    pub fn reroll_level_hit_points(&mut self) -> Result<String, String> {
+        let name = self.request.name.clone();
+        let Some(last) = self.state.level_hit_points.clone().filter(|last| last.level == self.request.level) else {
+            return Err(format!("{name} has no level-up hit die to roll again (only the last level's, right after it)"));
+        };
+        if last.rerolled {
+            return Err(format!("{name}'s level {} hit die has been rolled again already ({})", last.level, last.how));
+        }
+        let die = hit_die(&self.request.class);
+        let times = self.hit_point_multiplier.max(1);
+        let roll = roll_die(die);
+        let from_die = (roll as i32 + modifier(self.scores[2])).max(1) * times;
+        let change = from_die - last.from_die;
+        self.hit_points += change;
+        if let Some(now) = self.state.hit_points {
+            self.state.hit_points = Some((now + change).clamp(1, self.hit_points));
+        }
+        let how = format!("rolled {roll} on a d{die}, re-rolled");
+        self.state.level_hit_points = Some(LevelHitPoints { level: last.level, from_die, how: how.clone(), rerolled: true });
+        let house = if times > 1 { format!(", x{times} house rule") } else { String::new() };
+        Ok(format!(
+            "{name}'s level {} hit die rolled again: {roll} on a d{die} (was {}): {} hit points from it instead of {} - hit points {}{change} to {} ({how}{house})",
+            last.level,
+            last.how,
+            from_die,
+            last.from_die,
+            if change >= 0 { "+" } else { "" },
+            self.hit_points
+        ))
+    }
+
     pub fn level_up(&mut self, choices: &LevelUp) -> Result<String, String> {
         if self.request.level >= 20 {
             return Err(format!("{} is level 20 already", self.request.name));
@@ -1215,6 +1399,13 @@ impl Character {
         for feature in &choices.features {
             if !feature.trim().is_empty() {
                 self.request.features.push(feature.trim().to_string());
+                // The Defense fighting style: +1 AC while wearing armour
+                let named = feature.to_lowercase();
+                if named.contains("fighting style") && (named.contains("defense") || named.contains("defence")) && self.wears_armour() {
+                    self.armor_class += 1;
+                    self.request.armor_class = Some(self.armor_class);
+                    done.push(format!("AC +1 to {} (Defense fighting style)", self.armor_class));
+                }
             }
         }
 
@@ -1227,10 +1418,12 @@ impl Character {
             (roll, format!("rolled {roll} on a d{die}"))
         };
         // Under a house rule of more hit points, that many times as many
-        let gained = ((rolled as i32 + constitution).max(1) + (constitution - old_constitution) * self.request.level as i32) * self.hit_point_multiplier.max(1);
+        let from_die = (rolled as i32 + constitution).max(1) * self.hit_point_multiplier.max(1);
+        let gained = from_die + (constitution - old_constitution) * self.request.level as i32 * self.hit_point_multiplier.max(1);
         let was_full = self.state.hit_points.is_none();
         let hit_points = self.hit_points + gained;
-        done.push(format!("hit points +{gained} to {hit_points} ({how})"));
+        let times = if self.hit_point_multiplier > 1 { format!(", x{} house rule", self.hit_point_multiplier) } else { String::new() };
+        done.push(format!("hit points +{gained} to {hit_points} ({how}{times})"));
 
         let request = CharacterRequest {
             level,
@@ -1244,6 +1437,7 @@ impl Character {
         next.hit_points = hit_points;
         next.hit_point_multiplier = self.hit_point_multiplier;
         next.state = self.state.clone();
+        next.state.level_hit_points = Some(LevelHitPoints { level, from_die, how: how.clone(), rerolled: false });
         if !was_full {
             next.state.hit_points = Some(self.hit_points_now() + gained);
         }
@@ -1301,6 +1495,12 @@ impl Character {
                 text.push_str(&format!(" - NOT THEIRS YET, though on their sheet: {}", early.join(", ")));
             }
         }
+        if let Some(spell) = &self.state.concentrating {
+            text.push_str(&format!(", CONCENTRATING on {spell}"));
+        }
+        if let Some(resources) = self.resources_text() {
+            text.push_str(&format!(", limited features left: {resources}"));
+        }
         text.push_str(&format!(", XP {}", self.state.experience));
         if self.levels_due() > 0 {
             text.push_str(&format!(" - READY TO LEVEL UP ({})", self.next_level_brings()));
@@ -1314,6 +1514,132 @@ impl Character {
             text.push_str(&format!(", {} at {} until day {}", away.item, away.at, away.back_on));
         }
         text
+    }
+}
+
+/// A class feature with limited uses, back on a rest
+#[derive(Debug, Clone, PartialEq)]
+pub struct Resource {
+    pub name: &'static str,
+    /// How many uses (or points, or hit points) a full one has
+    pub most: u32,
+    /// Back on a short rest too (else only on a long one)
+    pub short_rest: bool,
+    /// What is counted: "uses", "points", "hit points"
+    pub unit: &'static str,
+}
+
+impl Character {
+    /// Their class's features with limited uses, at their level, as the rules have them
+    pub fn resources(&self) -> Vec<Resource> {
+        let class = self.request.class.to_lowercase();
+        let level = self.request.level.max(1);
+        let charisma = modifier(self.scores[5]).max(1) as u32;
+        let resource = |name, most, short_rest, unit| Resource { name, most, short_rest, unit };
+        let mut all = Vec::new();
+        if class.contains("paladin") {
+            all.push(resource("Lay on Hands", 5 * level, false, "hit points"));
+            all.push(resource("Divine Sense", 1 + modifier(self.scores[5]).max(0) as u32, false, "uses"));
+            if level >= 3 {
+                all.push(resource("Channel Divinity", 1, true, "uses"));
+            }
+        }
+        if class.contains("fighter") {
+            all.push(resource("Second Wind", 1, true, "uses"));
+            if level >= 2 {
+                all.push(resource("Action Surge", if level >= 17 { 2 } else { 1 }, true, "uses"));
+            }
+            if level >= 9 {
+                all.push(resource("Indomitable", if level >= 17 { 3 } else if level >= 13 { 2 } else { 1 }, false, "uses"));
+            }
+        }
+        if class.contains("barbarian") {
+            let rages = match level { 1..=2 => 2, 3..=5 => 3, 6..=11 => 4, 12..=16 => 5, 17..=19 => 6, _ => 99 };
+            all.push(resource("Rage", rages, false, "uses"));
+        }
+        if class.contains("monk") && level >= 2 {
+            all.push(resource("Ki", level, true, "points"));
+        }
+        if class.contains("sorcerer") && level >= 2 {
+            all.push(resource("Sorcery Points", level, false, "points"));
+        }
+        if class.contains("bard") {
+            all.push(resource("Bardic Inspiration", charisma, level >= 5, "uses"));
+        }
+        if class.contains("druid") && level >= 2 {
+            all.push(resource("Wild Shape", 2, true, "uses"));
+        }
+        if class.contains("cleric") && level >= 2 {
+            all.push(resource("Channel Divinity", if level >= 18 { 3 } else if level >= 6 { 2 } else { 1 }, true, "uses"));
+        }
+        if class.contains("wizard") {
+            all.push(resource("Arcane Recovery", 1, false, "uses"));
+        }
+        all
+    }
+
+    /// How much of a feature is left, and the feature
+    pub fn resource_left(&self, name: &str) -> Option<(Resource, u32)> {
+        let wanted = name.trim().to_lowercase();
+        let found = self.resources().into_iter().find(|resource| {
+            let known = resource.name.to_lowercase();
+            !wanted.is_empty() && (wanted.contains(&known) || known.contains(&wanted) || (known == "lay on hands" && wanted.contains("healing hands")))
+        })?;
+        let used = self.state.used.get(found.name).copied().unwrap_or(0);
+        let left = found.most.saturating_sub(used);
+        Some((found, left))
+    }
+
+    /// Use a feature: `amount` of it (a pool's hit points or points; else one use). What is
+    /// left, or why it cannot be used.
+    pub fn use_resource(&mut self, name: &str, amount: u32) -> Result<(String, u32), String> {
+        let Some((resource, left)) = self.resource_left(name) else {
+            let theirs: Vec<&str> = self.resources().iter().map(|resource| resource.name).collect();
+            return Err(format!("{} has no {name} by the rules at level {} ({})", self.request.name, self.request.level, if theirs.is_empty() { "no limited features".to_string() } else { format!("theirs: {}", theirs.join(", ")) }));
+        };
+        let amount = if resource.unit == "uses" { 1 } else { amount.max(1) };
+        if left == 0 {
+            return Err(format!("{} has no {} left until a {} rest", self.request.name, resource.name, if resource.short_rest { "short or long" } else { "long" }));
+        }
+        let amount = amount.min(left);
+        *self.state.used.entry(resource.name.to_string()).or_insert(0) += amount;
+        let spent = if resource.unit == "uses" { "used".to_string() } else { format!("{amount} {} spent", resource.unit) };
+        Ok((format!("{}: {spent}, {}/{} left", resource.name, left - amount, resource.most), amount))
+    }
+
+    /// Features back on a rest: those back on a short one, or all on a long one
+    fn refill_resources(&mut self, long: bool) -> Option<String> {
+        let back: Vec<&'static str> = self.resources().into_iter().filter(|resource| (long || resource.short_rest) && self.state.used.get(resource.name).is_some_and(|&used| used > 0)).map(|resource| resource.name).collect();
+        for name in &back {
+            self.state.used.remove(*name);
+        }
+        (!back.is_empty()).then(|| format!("back: {}", back.join(", ")))
+    }
+
+    /// Their limited features, as they are now
+    pub fn resources_text(&self) -> Option<String> {
+        let all: Vec<String> = self
+            .resources()
+            .iter()
+            .map(|resource| {
+                let left = resource.most.saturating_sub(self.state.used.get(resource.name).copied().unwrap_or(0));
+                let unit = if resource.unit == "uses" { String::new() } else { format!(" {}", resource.unit) };
+                format!("{} {left}/{}{unit} ({} rest)", resource.name, resource.most, if resource.short_rest { "short" } else { "long" })
+            })
+            .collect();
+        (!all.is_empty()).then(|| all.join(", "))
+    }
+
+    /// A barbarian's Rage damage bonus at their level, while raging
+    pub fn rage_damage(&self) -> i32 {
+        if !self.request.class.to_lowercase().contains("barbarian") || !self.state.conditions.iter().any(|condition| condition == "raging") {
+            return 0;
+        }
+        match self.request.level {
+            1..=8 => 2,
+            9..=15 => 3,
+            _ => 4,
+        }
     }
 }
 
@@ -1400,6 +1726,99 @@ mod tests {
         assert_eq!(rules_price("Arrows"), Some(100), "a quiver's worth, 20");
         assert_eq!(rules_price("Hempen rope (50 ft)"), Some(100), "feet are not a number of ropes");
         assert_eq!(rules_price("Torches (5)"), Some(5));
+    }
+
+    #[test]
+    fn a_shop_keeps_its_stock_once_seen() {
+        let longsword = StockItem { item: "Longsword".into(), base: 1500, note: String::new(), sale: 0, count: None, full: None, service: false };
+        let rope = StockItem { item: "Hempen rope (50 ft)".into(), base: 100, note: String::new(), sale: 0, count: None, full: None, service: false };
+        let mut smithy = Shop { name: "Brenna's Forge".into(), ..Default::default() };
+        assert!(smithy.stock_first_time(&[longsword.clone()]));
+        assert!(!smithy.stock_first_time(&[rope.clone()]), "made up again on the next visit");
+        assert_eq!(smithy.stock, vec![longsword]);
+    }
+
+    #[test]
+    fn a_shop_is_known_again_by_its_seller() {
+        let shops = vec![
+            Shop { name: "Brenna's Forge".into(), seller: "Brenna Ironhand, a dwarf smith with soot-stained arms".into(), ..Default::default() },
+            Shop { name: "The Gilded Goose".into(), seller: "Old Marta".into(), ..Default::default() },
+        ];
+        assert_eq!(known_shop(&shops, "Brenna's Forge", ""), Some(0));
+        assert_eq!(known_shop(&shops, "The Blacksmith's", "Brenna Ironhand"), Some(0));
+        assert_eq!(known_shop(&shops, "Brenna's smithy", "Brenna"), Some(0));
+        assert_eq!(known_shop(&shops, "Goose Inn", "Marta, the innkeeper"), Some(1));
+        assert_eq!(known_shop(&shops, "The Rusty Nail", "Tom Cobb, a carpenter"), None);
+        assert_eq!(known_shop(&shops, "The Rusty Nail", ""), None);
+    }
+
+    #[test]
+    fn damage_tests_concentration_and_going_down_ends_it() {
+        let mut caster = paladin();
+        caster.state.concentrating = Some("Bless".into());
+        let done = caster.apply(&Change { damage: 1, ..Default::default() });
+        assert!(done.iter().any(|line| line.contains("concentration on Bless") && line.contains("DC 10")), "{done:?}");
+        caster.state.concentrating = Some("Bless".into());
+        let done = caster.apply(&Change { ends_concentration: true, ..Default::default() });
+        assert!(caster.state.concentrating.is_none() && done.iter().any(|line| line.contains("Bless ends")));
+        caster.state.concentrating = Some("Bless".into());
+        let most = caster.hit_points;
+        let done = caster.apply(&Change { damage: most, ..Default::default() });
+        assert!(caster.state.concentrating.is_none() && done.iter().any(|line| line.contains("they are down")), "{done:?}");
+    }
+
+    #[test]
+    fn class_features_are_used_up_and_come_back_on_rests() {
+        let mut zextres = paladin();
+        zextres.request.level = 1;
+        let (said, spent) = zextres.use_resource("Lay on Hands", 3).unwrap();
+        assert_eq!((said.as_str(), spent), ("Lay on Hands: 3 hit points spent, 2/5 left", 3));
+        assert_eq!(zextres.use_resource("healing hands", 9).unwrap().1, 2, "only what is left");
+        assert!(zextres.use_resource("lay on hands", 1).unwrap_err().contains("long rest"));
+        assert!(zextres.use_resource("Action Surge", 1).unwrap_err().contains("no Action Surge"));
+        assert!(zextres.use_resource("Channel Divinity", 1).is_err(), "a paladin's comes at level 3");
+        zextres.use_resource("Divine Sense", 1).unwrap();
+        zextres.apply(&Change { rest: Some(Rest::Short), ..Default::default() });
+        assert!(zextres.resource_left("Lay on Hands").unwrap().1 == 0, "not on a short rest");
+        let done = zextres.apply(&Change { rest: Some(Rest::Long), ..Default::default() });
+        assert!(done.iter().any(|line| line.contains("Lay on Hands")), "{done:?}");
+        assert_eq!(zextres.resource_left("Lay on Hands").unwrap().1, 5);
+        assert!(zextres.play_summary().contains("Lay on Hands 5/5 hit points (long rest)"));
+
+        let mut fighter = Character::roll(CharacterRequest { name: "Brakka".into(), class: "Fighter".into(), level: 2, scores: Some([16, 12, 14, 10, 10, 8]), ..Default::default() });
+        fighter.use_resource("Second Wind", 1).unwrap();
+        fighter.use_resource("Action Surge", 1).unwrap();
+        let done = fighter.apply(&Change { rest: Some(Rest::Short), ..Default::default() });
+        assert!(done.iter().any(|line| line.contains("Second Wind") && line.contains("Action Surge")), "{done:?}");
+    }
+
+    #[test]
+    fn the_defense_fighting_style_adds_to_armour_class() {
+        let mut zextres = paladin();
+        zextres.request.equipment = vec!["Scale mail".into(), "Shield".into()];
+        zextres.armor_class = 16;
+        zextres.request.armor_class = Some(16);
+        zextres.request.level = 1;
+        let done = zextres.level_up(&LevelUp { features: vec!["Fighting Style: Defense".into()], average_hit_points: true, ..Default::default() }).unwrap();
+        assert_eq!(zextres.armor_class, 17, "{done}");
+        let mut unarmoured = paladin();
+        unarmoured.request.equipment = vec!["Shield".into()];
+        unarmoured.armor_class = 12;
+        unarmoured.request.armor_class = Some(12);
+        unarmoured.level_up(&LevelUp { features: vec!["Fighting Style: Defense".into()], average_hit_points: true, ..Default::default() }).unwrap();
+        assert_eq!(unarmoured.armor_class, 12, "only in armour");
+    }
+
+    #[test]
+    fn a_shut_shop_turns_the_party_away() {
+        let mut smithy = Shop { name: "Brenna's Forge".into(), seller: "Brenna Ironhand".into(), stock: vec![StockItem { item: "Longsword".into(), base: 1500, note: String::new(), sale: 0, count: None, full: None, service: false }], ..Default::default() };
+        assert_eq!(smithy.turned_away(), None, "open as usual");
+        smithy.terms.closed = Some("shut for New Year's Feast".into());
+        let said = smithy.turned_away().unwrap();
+        assert!(said.starts_with("Brenna's Forge is shut for New Year's Feast.") && !said.contains("Longsword"), "{said}");
+        smithy.terms.closed = None;
+        smithy.terms.refuses = Some("Brenna Ironhand is hostile and will not trade".into());
+        assert_eq!(smithy.turned_away().unwrap(), "Brenna's Forge won't let you in to trade: Brenna Ironhand is hostile and will not trade.");
     }
 
     #[test]
@@ -1642,5 +2061,36 @@ mod house_rule_healing_tests {
         assert_eq!(zextres.hit_points_now(), 90);
         assert!(done.iter().any(|line| line.contains("2 x10")), "{done:?}");
     }
-}
 
+    #[test]
+    fn a_level_up_story_drops_the_guessed_roll() {
+        let text = "The d10 clatters across the table and stops on a 7. With your Constitution modifier of +0, that's 7 hit points added to your maximum - you're now at 107 HP. Your Fighting Style is Defence: while wearing armour, your AC rises by 1 (to 17).";
+        assert_eq!(without_hit_point_guesses(text), "Your Fighting Style is Defence: while wearing armour, your AC rises by 1 (to 17).");
+        assert_eq!(without_hit_point_guesses("You feel stronger. Divine Smite is yours!"), "You feel stronger. Divine Smite is yours!");
+    }
+
+    #[test]
+    fn level_up_hit_points_say_the_house_rule() {
+        let mut zextres = Character::roll(CharacterRequest { name: "Zextres".into(), class: "Paladin".into(), scores: Some([16, 10, 11, 10, 8, 13]), ..Default::default() });
+        zextres.with_hit_point_multiplier(10);
+        assert!(zextres.next_level_brings().contains("times 10 under the house rule - 10 to 100 rolled, or 60 for the average"), "{}", zextres.next_level_brings());
+        let done = zextres.level_up(&LevelUp { average_hit_points: true, ..Default::default() }).unwrap();
+        assert!(done.contains("hit points +60 to 160 (average, x10 house rule)"), "{done}");
+    }
+
+    #[test]
+    fn a_level_up_hit_die_can_be_rolled_again_once() {
+        let mut zextres = Character::roll(CharacterRequest { name: "Zextres".into(), class: "Paladin".into(), scores: Some([16, 10, 11, 10, 8, 13]), ..Default::default() });
+        zextres.with_hit_point_multiplier(10);
+        assert!(zextres.reroll_level_hit_points().is_err(), "no level up yet");
+        zextres.level_up(&LevelUp::default()).unwrap();
+        let first = zextres.state.level_hit_points.clone().unwrap();
+        let before = zextres.hit_points;
+        let done = zextres.reroll_level_hit_points().unwrap();
+        let again = zextres.state.level_hit_points.clone().unwrap();
+        assert_eq!(zextres.hit_points, before - first.from_die + again.from_die, "{done}");
+        assert!(again.from_die >= 10 && again.from_die <= 100 && again.from_die % 10 == 0, "{done}");
+        assert!(done.contains("x10 house rule"), "{done}");
+        assert!(zextres.reroll_level_hit_points().is_err(), "once only");
+    }
+}

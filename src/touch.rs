@@ -29,8 +29,9 @@ pub enum PenTool {
 pub struct PenSetup {
     /// Which pen: 0 is the first in the palette, 1 the second
     pub slot: u32,
-    /// The kind of pen, by its place among the nine in the pen's settings: 0 is the
-    /// ballpoint, 1 the fineliner
+    /// The kind of pen, by its place among the nine in the pen's settings, three to a row:
+    /// 0 is the ballpoint, 1 the fineliner, 2 the highlighter, 3 the pencil, 6 the marker,
+    /// 7 the shader (seen on firmware 3.x)
     pub kind: u32,
     /// The stroke size: 0 thin, 1 medium, 2 thick
     pub size: u32,
@@ -44,6 +45,14 @@ impl PenSetup {
         slot: 1,
         kind: 1,
         size: 0,
+        colour: 0,
+    };
+
+    /// The second pen as a thick black marker: bold writing in few strokes
+    pub const MARKER_THICK: Self = Self {
+        slot: 1,
+        kind: 6,
+        size: 2,
         colour: 0,
     };
 

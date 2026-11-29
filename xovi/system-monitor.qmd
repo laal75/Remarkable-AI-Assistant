@@ -1,6 +1,7 @@
 ; Task manager: a "Task manager" entry in the library sidebar, just under the AppLoad entry,
 ; which opens a full-screen view of the tablet resources (CPU, memory, swap, storage, batteries,
-; temperatures) and its busiest programs, with a button to end a program.
+; temperatures) and its busiest programs, with a button to end a program, and one to give
+; back the memory the notebook app has gathered (by restarting it).
 ; Needs the qt-command-executor xovi extension, /home/root/ghostwriter/systop and
 ; /home/root/ghostwriter/system-icon.svg. Paper Pro, OS 3.29.
 ;
@@ -246,6 +247,51 @@ AFFECT [[8850026134298937527]]
                         text: gwTasks.gwInfo ? ("CPU " + Math.round(gwTasks.gwInfo.cpu_temp) + " °C      Up " + gwTasks.gwUptime(gwTasks.gwInfo.uptime) + "      " + gwTasks.gwInfo.programs + " programs running") : ""
                         font.pixelSize: 32
                         color: "black"
+                    }
+
+                    // The notebook app gathers memory as it runs (every stroke, page and undo
+                    // step) and only gives it back when it starts again: a button to do that
+                    Item {
+                        visible: !!gwTasks.gwInfo
+                        width: parent.width
+                        height: 84
+                        Text {
+                            anchors.left: parent.left
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: gwTasks.gwInfo ? ("Notebook app: " + gwTasks.gwSize(gwTasks.gwInfo.ui_mem || 0)) : ""
+                            font.pixelSize: 32
+                            color: "black"
+                        }
+                        Rectangle {
+                            anchors.right: parent.right
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: 380
+                            height: 76
+                            radius: 10
+                            border.color: gwTasks.gwConfirm === -1 ? "#c62828" : "black"
+                            border.width: 3
+                            color: gwTasks.gwConfirm === -1 ? "#c62828" : "white"
+                            Text {
+                                anchors.centerIn: parent
+                                text: gwTasks.gwConfirm === -1 ? "Sure? Restart it" : "Free memory"
+                                font.pixelSize: 30
+                                font.bold: true
+                                color: gwTasks.gwConfirm === -1 ? "white" : "black"
+                            }
+                            MouseArea {
+                                anchors.fill: parent
+                                onClicked: {
+                                    if (gwTasks.gwConfirm !== -1) {
+                                        gwTasks.gwConfirm = -1;
+                                        gwTasks.gwMessage = "Free memory restarts the notebook app: the screen goes blank for about 15 seconds, and your notebooks are kept. Tap Sure? to go on.";
+                                        return;
+                                    }
+                                    gwTasks.gwConfirm = 0;
+                                    var result = gwTasks.gwSystop(["free"]);
+                                    gwTasks.gwMessage = result ? result.why : "Could not restart the notebook app";
+                                }
+                            }
+                        }
                     }
 
                     Rectangle { width: parent.width; height: 3; color: "black" }

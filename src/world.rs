@@ -817,7 +817,7 @@ impl Default for Calendar {
         Calendar {
             months: ["Deepwinter", "Icemelt", "Thaw", "Seedtime", "Blossom", "Highsun", "Midsummer", "Harvest", "Leaffall", "Mist", "Frost", "Longnight"].iter().map(|name| name.to_string()).collect(),
             festivals: vec![
-                festival("New Year's Feast", 1, 1, 1, 0, &[], true, "shops shut; feasting in the streets"),
+                festival("New Year's Feast", 1, 1, 1, 0, &[], true, "shops shut; feasting in the streets and the inns"),
                 festival("Spring Market", 4, 15, 3, 15, &["general", "tailor", "food"], false, "travelling traders, everything cheaper"),
                 festival("Midsummer Fair", 7, 15, 2, 10, &[], false, "games, contests and crowds"),
                 festival("Harvest Festival", 8, 28, 3, 20, &["food", "general", "alchemist"], false, "food and herbs cheap and plentiful"),
@@ -874,7 +874,12 @@ impl Calendar {
 pub fn set_terms(shop: &mut Shop, standing: &Standing, calendar: &Calendar, clock: &GameClock) {
     let (percent, reasons, refuses) = standing.shop_terms(shop);
     let festival = calendar.festival_on(clock.day);
-    let closed = if let Some(festival) = festival.filter(|festival| festival.closed) {
+    // A festival that shuts the shops leaves the inns and taverns open: the feasting is there
+    let feasting_place = {
+        let kind = shop.kind.to_lowercase();
+        ["inn", "tavern", "alehouse", "taproom"].iter().any(|place| kind.contains(place))
+    };
+    let closed = if let Some(festival) = festival.filter(|festival| festival.closed && !feasting_place) {
         Some(format!("shut for {}", festival.name))
     } else if !shop.open_at(clock.hour) {
         shop.hours.map(|(from, _)| format!("closed until {from:02}:00"))
@@ -1117,6 +1122,13 @@ mod tests {
         // At night it is shut; on Smiths' Day it is on sale
         set_terms(&mut smithy, &world, &calendar, &GameClock { day: 20, hour: 22 });
         assert_eq!(smithy.terms.closed.as_deref(), Some("closed until 08:00"));
+        // New Year's Feast shuts the smithy, but not the inn
+        set_terms(&mut smithy, &world, &calendar, &GameClock { day: 1, hour: 19 });
+        assert_eq!(smithy.terms.closed.as_deref(), Some("shut for New Year's Feast"));
+        let mut inn = Shop { name: "The Gilded Tankard Inn".into(), kind: "inn".into(), hours: Some((6, 24)), ..Default::default() };
+        set_terms(&mut inn, &world, &calendar, &GameClock { day: 1, hour: 19 });
+        assert_eq!(inn.terms.closed, None);
+        assert_eq!(inn.turned_away(), None);
         let smiths_day = (11 - 1) * 30 + 10;
         set_terms(&mut smithy, &world, &calendar, &GameClock { day: smiths_day, hour: 10 });
         assert_eq!(smithy.sale_on(&smithy.stock[0]), 25);

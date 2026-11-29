@@ -1,6 +1,6 @@
 {
   "name": "show_shop",
-  "description": "Write what a shop, stall, market, trader or service (inn, temple, trainer, stable, ferry) has for sale as a table, with the prices the party would pay: the base price (the rules' price where it has one, else the price you give), for the shop's quality and its town's prices, more or less as the seller stands with the party (their own standing, and the world's: STANDING), less any sale or festival. It may be closed at this hour, or refuse to trade. Things it has only a few of run out, and come back when it restocks. The shop is remembered (SHOPS). For a shop in SHOPS, leave out \"items\" to show its stock as it is, or give them to restock it.",
+  "description": "Write what a shop, stall, market, trader or service (inn, temple, trainer, stable, ferry) has for sale as a table, with the prices the party would pay: the base price (the rules' price where it has one, else the price you give), for the shop's quality and its town's prices, more or less as the seller stands with the party (their own standing, and the world's: STANDING), less any sale or festival. It may be closed at this hour, or refuse to trade. Things it has only a few of run out, and come back when it restocks. The shop is remembered (SHOPS). A shop keeps the stock it was first shown with: for a shop in SHOPS, leave out \"items\" (any given are ignored) and call it by its name there. New things come in only with update_shop.",
   "internal_command": "show_shop",
   "parameters": {
     "type": "object",

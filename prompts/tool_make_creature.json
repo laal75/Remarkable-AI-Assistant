@@ -1,0 +1,128 @@
+{
+  "name": "make_creature",
+  "description": "Make the statistics of a creature of the story that is in neither MONSTERS nor CREATURES (\"the beast\", a named foe, a monster of your own), before rolling for it or against it. Base it on the closest monster in the rules (based_on: its statistics are taken, and anything you give changes them), fitted to the story and to the party: a level 1 party fights CR 1/4 to 2. HOUSE RULES that multiply the characters' hit points do not change a creature's. It is kept with the game (CREATURES) and roll_dice uses it by its name or aliases from then on. Call it again with the same name to change it. Nothing is written on the page.",
+  "internal_command": "make_creature",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "name": {
+        "type": "string",
+        "description": "Its name, e.g. \"The Beast of the Old Mill\""
+      },
+      "aliases": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "What the story calls it, e.g. [\"beast\"], so that rolls find it"
+      },
+      "based_on": {
+        "type": "string",
+        "description": "The monster in the rules it is most like, e.g. \"Winter Wolf\""
+      },
+      "kind": {
+        "type": "string",
+        "description": "Size and type, e.g. \"Large monstrosity\""
+      },
+      "cr": {
+        "type": "number",
+        "description": "Challenge rating: 0.25, 0.5, 1, 2..."
+      },
+      "ac": {
+        "type": "integer",
+        "description": "Armour class"
+      },
+      "hp": {
+        "type": "integer",
+        "description": "Hit points"
+      },
+      "initiative": {
+        "type": "integer",
+        "description": "Initiative bonus (its Dexterity modifier)"
+      },
+      "passive_perception": {
+        "type": "integer"
+      },
+      "stealth": {
+        "type": "integer",
+        "description": "Stealth bonus"
+      },
+      "xp": {
+        "type": "integer",
+        "description": "XP for defeating it"
+      },
+      "attacks": {
+        "type": "array",
+        "description": "Its attacks",
+        "items": {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string",
+              "description": "e.g. \"Bite\""
+            },
+            "bonus": {
+              "type": "integer",
+              "description": "To hit, e.g. 6"
+            },
+            "damage": {
+              "type": "string",
+              "description": "e.g. \"2d6+4 piercing\""
+            }
+          },
+          "required": [
+            "name",
+            "bonus",
+            "damage"
+          ]
+        }
+      },
+      "notes": {
+        "type": "string",
+        "description": "Traits and other actions in a line, e.g. \"Keen Hearing and Smell; knocks prone on a bite (DC 14 STR)\" Write Multiattack as \"Multiattack: Bite and Claws\" or \"makes two attacks: one with its bite and one with its claws\"; resistances as \"resists fire\", \"immune to poison\", \"vulnerable to radiant\"."
+      },
+      "specials": {
+        "type": "array",
+        "description": "Special abilities its targets save against (a breath weapon, a glare)",
+        "items": {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "recharge": {
+              "type": "integer",
+              "description": "Recharge 5-6: 5; 0 if it can be used every turn"
+            },
+            "save": {
+              "type": "string",
+              "description": "STR, DEX, CON, INT, WIS or CHA"
+            },
+            "dc": {
+              "type": "integer"
+            },
+            "damage": {
+              "type": "string",
+              "description": "e.g. \"4d8 fire\"; empty if none"
+            },
+            "half_on_save": {
+              "type": "boolean"
+            },
+            "effect": {
+              "type": "string",
+              "description": "A condition on those who fail, e.g. \"frightened\""
+            }
+          },
+          "required": [
+            "name",
+            "save",
+            "dc"
+          ]
+        }
+      }
+    },
+    "required": [
+      "name"
+    ]
+  }
+}

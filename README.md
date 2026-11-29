@@ -37,9 +37,11 @@ It is built on [ghostwriter](https://github.com/awwaiid/ghostwriter) by Brock Wi
 
 - **Answers and corrections.** It answers questions and requests under your newest writing, or flags spelling, grammar, arithmetic and logic mistakes in the margin beside the line. You choose answers, corrections, or both.
 - **Writes in handwriting**, with the pen, as real ink in your notebook. Text, tables and drawings can all be written.
+- **Light on the notebook.** Letters are written the way a pen writes them, a few strokes each along the middle, not filled in with many short ones: pages stay small, and the notebook app doesn't fill the tablet's memory. For each reply it picks the pen whose line suits the size of the writing: the fineliner (thin, medium or thick) for notes, the marker for big writing.
 - **Asked when you want.** It looks at the page when you double-tap the Marker's eraser end, or when you tap **Ask now** in the toolbar panel. It can also look after a pause in your writing.
 - **Looks where you point.** Circle or underline something before asking, and it deals with that first.
 - **Marks work.** Write "mark them" with a score ("mark them 8"), and it puts a mark beside each answer.
+- **Exercises to answer in place.** Ask for sentences to translate (or other short exercises) and each one comes with an empty line under it for your answer. It stays quiet while you fill them in, and marks the answers in their lines when you ask.
 - **Finds room.** Answers go under the writing they belong to. When the page is full, it writes smaller, scrolls the page, or uses the next page, as you choose.
 - **Remembers** what it wrote, per notebook or per page, so it can follow on from earlier answers.
 
@@ -57,8 +59,12 @@ It is built on [ghostwriter](https://github.com/awwaiid/ghostwriter) by Brock Wi
 - **Shops and game time.** Each shop keeps its stock, its seller, and how it stands with the party (prices from half to half as much again). Each campaign has a clock that moves on with rests and travel, and shops restock on their own day.
 - **Standing in the world.** The party's standing with towns, factions and social groups, fame and infamy, make each person's attitude. Talking someone round is rolled for real.
 - **Crime, money and travel.** Bounties, fences, fines and trials; banks, letters of credit and loans; towns with wells and waystones to travel between.
+- **Random encounters.** On a journey a d20 decides whether the party meets anything (more often in the wild and at night), and a roll on the road's, swamp's, forest's, hills' or mountains' table decides what, with as many foes as the party can handle at its levels. Every monster is from the SRD, so the fight is run by the rules.
+- **Fights by the rules.** Each enemy's hit points are kept, and damage comes off for real. Conditions (prone, frightened, poisoned, restrained...) give advantage and disadvantage as the rules say, and so do cover, long range and the Dodge action. A shield doesn't count while a two-handed weapon is in use. Monsters make all their Multiattack, their resistances, immunities and vulnerabilities count, and abilities like a breath weapon recharge on a d6. Creatures of the story that the rules don't have get statistics made for them, kept with the campaign.
+- **Class features and concentration.** Limited features (Lay on Hands, Divine Sense, Second Wind, Action Surge, Rage, Ki, Bardic Inspiration...) are spent and come back on short or long rests. Concentration on a spell is kept: a new one ends the old, and damage calls for a Constitution save.
+- **Out of character.** Writing in brackets gets its own short "OOC:" answer from a prompt of its own, and then the story carries on.
 - **An illustrator.** After each reply, a second AI pass looks at the page and decides whether a picture would help:
-  - a **room map** when you reach a new place, with everyone in it;
+  - a **room map** when you reach a new place, with everyone in it. Maps are laid out neatly on a grid, with every symbol in a key under the map and no two things sharing a letter: in the notebook as coloured lines, and in the companion PDF as solid fills that the colour screen shows well;
   - a **battle map** when a fight starts. It keeps the same map as people move, and leaves out anyone who falls;
   - a **portrait** of a notable character the first time they appear, or whenever you ask.
 - **Consistent portraits.** A character drawn again keeps the face, hair, armour and colours of their first portrait, using IP-Adapter.
@@ -71,6 +77,10 @@ It is built on [ghostwriter](https://github.com/awwaiid/ghostwriter) by Brock Wi
 ### Also
 
 - **Task manager.** A "Task manager" entry in the library sidebar shows CPU, memory, storage, battery and temperatures, and the busiest programs, with a button to end one (`xovi/system-monitor.qmd` and `xovi/systop`).
+- **Recents and Favourites.** The top of My files shows the folders, then two bars of notebooks, PDFs and ebooks: the ones opened last, and the starred ones (`xovi/home-bars.qmd` and `xovi/home-bars.qml`; see [step 6](#6-the-ai-button-in-the-notebook-toolbar)).
+  - Tap one to open it. Hold one to select it, as in the library: the usual actions (rename, favourite, tag, duplicate, move, delete) work on it, and taps then add more.
+  - A bar slides sideways once a drag has gone far enough, in one step when you lift your finger (no gliding, so the e-paper screen redraws once). The thin scroll bar under it can be tapped anywhere to jump there.
+- **Hide tags.** A **Hide tags** button by the sort menu, at the top of My files and in every folder, hides the tag labels drawn over thumbnails; **Show tags** brings them back. The choice is kept across restarts (`xovi/hide-tags.qmd`).
 - **Paper Pro Move.** The same, built for the Move's smaller screen with `move/build.sh` and installed with `move/install.sh`; see [move/README.md](move/README.md). Not yet tried on a real Move.
 
 ---
@@ -215,12 +225,13 @@ engine_base_url = "http://<pc-ip>:1234"             # without /v1
 model = "<the model identifier in LM Studio>"
 prompt = "/home/root/ghostwriter/notebook_assistant.json"
 reasoning_effort = "none"     # no hidden thinking: answers in seconds
-pen = "fineliner"
+pen = "fit"                   # fit: per reply, the fineliner or marker that suits the writing's size
+letters = "pen"               # pen: a few strokes a letter; filled: filled in (many strokes, big pages)
 trigger_on_pause = 0          # seconds of pause before it looks by itself; 0: only when asked
 summon_with_eraser = true     # two quick taps of the eraser end ask for a reply
 corner_trigger = false        # the top-right corner is the notebook's close button
 trigger_corner = "UR"
-keep_pen = true               # write with the selected pen, never open the toolbar
+keep_pen = false              # false: switch pen 2 to the pen it needs, and back after
 no_keyboard = true            # ink only: no typed progress note
 memory = "notebook"           # off | notebook | page
 text_size = "medium"          # small | medium | large
@@ -269,6 +280,14 @@ The button and its panel are a patch to the notebook app, applied by [xovi](http
 
    ```sh
    scp xovi/ghostwriter-button.qmd root@<tablet-ip>:/home/root/xovi/exthome/qt-resource-rebuilder/
+   ```
+
+   For the library extras, copy their patches too, and the Recents and Favourites bars' own file (it's read afresh each time My files is shown, so changing it needs no restart):
+
+   ```sh
+   scp xovi/system-monitor.qmd xovi/home-bars.qmd xovi/hide-tags.qmd \
+       root@<tablet-ip>:/home/root/xovi/exthome/qt-resource-rebuilder/
+   scp xovi/home-bars.qml xovi/systop xovi/system-icon.svg root@<tablet-ip>:/home/root/ghostwriter/
    ```
 
 3. Mark this software version as set up, so xovi starts at boot:
@@ -501,7 +520,8 @@ On the tablet:
 ```sh
 systemctl disable --now ghostwriter xovi-autostart
 rm -rf /home/root/ghostwriter /home/root/.ghostwriter.toml
-rm /home/root/xovi/exthome/qt-resource-rebuilder/ghostwriter-button.qmd
+cd /home/root/xovi/exthome/qt-resource-rebuilder
+rm -f ghostwriter-button.qmd system-monitor.qmd home-bars.qmd hide-tags.qmd
 systemctl restart xochitl
 ```
 
@@ -516,6 +536,7 @@ The two service files that `install-services.sh` wrote stay in the system partit
 - **[ghostwriter](https://github.com/awwaiid/ghostwriter)** by Brock Wilcox and contributors: the base of this project, MIT. Its original README is in the ghostwriter repository.
 - **This project:** MIT; see `LICENSE`.
 - **The toolbar patch** (`xovi/ghostwriter-button.qmd`): uses the toolbar button approach of [rmitchellscott/xovi-qmd-extensions](https://github.com/rmitchellscott/xovi-qmd-extensions), GPL-3.0-only, as noted in the file.
+- **The library patches** (`xovi/system-monitor.qmd`, `home-bars.qmd`, `hide-tags.qmd`, `home-bars.qml`): GPL-3.0-only, as noted in each file. The task manager's sidebar entry is made as [rm-appload](https://github.com/asivery/rm-appload)'s is.
 - **[xovi](https://github.com/asivery/xovi)** and its extensions, by asivery.
 - **[rmapi](https://github.com/ddvk/rmapi)** (AGPL-3.0): this repository holds only a patch to it, in `patches/`.
 - **Patrick Hand**, the handwriting font: SIL Open Font License; see `fonts/OFL.txt`.

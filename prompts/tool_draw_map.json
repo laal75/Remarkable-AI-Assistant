@@ -1,6 +1,6 @@
 {
   "name": "draw_map",
-  "description": "Draw a map for a tabletop role-playing game: a battle map (a grid of 5-foot squares, with where everyone stands) or a room map (rooms, doors and what is in them). You say what is where, in squares counted from the top left corner (0, 0); the map is drawn neatly for you, as a page of the notebook's colour companion PDF (or on the next empty page of the notebook). A line saying where it is goes under the writing on this page. To show a fight going on, call it again with the same title and everyone where they are now: the rest of the map is kept as it was.",
+  "description": "Draw a map for a tabletop role-playing game: a battle map (a grid of 5-foot squares, with where everyone stands) or a room map (rooms, doors and what is in them). You say what is where, in squares counted from the top left corner (0, 0); the map is drawn neatly for you, as a page of the notebook's colour companion PDF (or on the next empty page of the notebook). A line saying where it is goes under the writing on this page. To show a fight going on, call it again with the same title and everyone where they are now: the rest of the map is kept as it was. LAY IT OUT LIKE THE REAL PLACE: Size the map to the place (an inn's common room about 12x9, a cottage 8x6, a forest clearing 14x10), so nothing is left empty. Indoors, every room is a room in rooms (its walls are drawn with it): never add walls along a room's edges or round the map's edge. Use walls only for a lone wall (a fence, a ruined wall, a cliff), straight across or down, never crossing diagonally. Outdoors (a street, a square, a forest, a riverbank), use no rooms: the ground is drawn for you, and buildings seen from outside are features of kind house, mill, tower, hut or tent, with their w and h and their name as label. Furnish each place fully for what it is, with things the size they are (w and h in squares): an inn has a bar (1x4) along a wall with barrels behind it, four to six tables (2x1 or 2x2) with chairs or benches, a hearth on a wall, stairs up and lanterns; a sleeping room has several beds (1x2) along the walls and chests; a smithy has a forge, an anvil, a workbench and barrels; a temple an altar, pews (bench) and statues; a camp tents, a campfire, bedrolls and crates; a mill its building, a waterwheel by the river, sacks of grain. A river or road crosses the map (w the whole width). Put everyone where the story has them: the party at the door they came in by, people at their work (the barkeep behind the bar).",
   "internal_command": "draw_map",
   "parameters": {
     "type": "object",
@@ -31,15 +31,15 @@
       },
       "width": {
         "type": "integer",
-        "description": "How many squares across (4 to 30, 12 to 16 is usual)"
+        "description": "How many squares across (4 to 30): as wide as the place, no wider"
       },
       "height": {
         "type": "integer",
-        "description": "How many squares down (4 to 30, 12 to 18 is usual)"
+        "description": "How many squares down (4 to 30): as deep as the place, no deeper"
       },
       "rooms": {
         "type": "array",
-        "description": "Walled rooms and corridors, as rectangles of squares (at most 12)",
+        "description": "Indoor rooms and corridors, as rectangles of squares (at most 12), walls drawn round each; none outdoors",
         "items": {
           "type": "object",
           "properties": {
@@ -72,7 +72,7 @@
       },
       "walls": {
         "type": "array",
-        "description": "Any other walls, from one grid corner to another",
+        "description": "Only lone walls that are not a room's edges (a fence, a ruined wall, a cliff edge), straight across or down; rooms have their walls already",
         "items": {
           "type": "object",
           "properties": {
@@ -157,11 +157,11 @@
             },
             "kind": {
               "type": "string",
-              "description": "pillar, stairs, water, tree, rock, rubble, table, chest, altar, statue, barrel, crate, bed, fire, trap, pit, or anything else"
+              "description": "What it is, drawn as it looks: table, chair, bench, bar, bed, chest, barrel, crate, sack, bookshelf, rug, altar, statue, pillar, stairs, door, lantern, hearth (also forge), fire, water (also river, pool, pond), well, fountain, bridge, road, tree, bush (also reeds, grass, hedge), rock, rubble, trap, pit, lava, tomb, cart, waystone, house (also mill, tower, hut, tent, shop) for a building seen from outside. Anything else is drawn as a box with its letter."
             },
             "label": {
               "type": "string",
-              "description": "A short name, if it needs one"
+              "description": "Its name for the key, if it needs one (\"Bar\", \"The old mill\"); a building's or a big thing's name is written on it"
             }
           },
           "required": [

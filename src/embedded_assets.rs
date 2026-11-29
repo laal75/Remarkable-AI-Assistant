@@ -85,6 +85,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_game_master_answers_out_of_character_with_a_prompt_of_its_own() {
+        let raw = load_config("notebook_dm.json").unwrap();
+        let tools = prompt_tools(&raw).unwrap();
+        for tool in ["out_of_character", "make_creature", "write_note", "stay_quiet"] {
+            assert!(tools.iter().any(|offered| offered == tool), "{tool} offered");
+            assert!(load_config(&format!("tool_{tool}.json")).is_ok(), "{tool} defined");
+        }
+        let prompt: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        let ooc = prompt["out_of_character"].as_str().unwrap();
+        assert!(ooc.contains("OOC:") && ooc.contains("not the story"));
+        assert!(prompt["prompt"].as_str().unwrap().contains("call out_of_character only"));
+    }
+
+    #[test]
     fn prompts_name_the_tools_they_offer() {
         assert_eq!(prompt_tools(r#"{"prompt": "p", "tools": ["draw_svg", "stay_quiet"]}"#).unwrap(), vec!["draw_svg", "stay_quiet"]);
         assert_eq!(prompt_tools(r#"{"prompt": "p"}"#).unwrap(), vec!["draw_text", "draw_svg"]);

@@ -1,0 +1,29 @@
+{
+  "name": "out_of_character",
+  "description": "The newest writing has a part in brackets (or marked OOC, \"out of character\"): the player talking to you, the game master, not playing. Call this, and nothing else: the bracketed part is then answered out of character, and the story played from the rest, each on its own.",
+  "internal_command": "out_of_character",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "question": {
+        "type": "string",
+        "description": "What is in the brackets, as written (all of it, if there is more than one part)"
+      },
+      "story": {
+        "type": "string",
+        "description": "The rest of that writing, outside the brackets: what their character does or says. Empty if there is none."
+      },
+      "row": {
+        "type": "integer",
+        "description": "The row number of the writing"
+      },
+      "near_y": {
+        "type": "integer",
+        "description": "How far down the 1024 px tall page the writing is, in px"
+      }
+    },
+    "required": [
+      "question"
+    ]
+  }
+}

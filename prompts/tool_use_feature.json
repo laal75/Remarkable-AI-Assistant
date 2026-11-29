@@ -1,0 +1,38 @@
+{
+  "name": "use_feature",
+  "description": "A character uses one of their class's features with limited uses (CHARACTERS shows what each has left): Lay on Hands (amount: the hit points healed from the pool), Divine Sense, Channel Divinity, Second Wind (heals 1d10 + level, rolled for you), Action Surge, Indomitable, Rage (they are raging until it ends: +damage on melee attacks, advantage on STR checks and saves; take it off with fight, condition, when it ends), Ki, Sorcery Points, Bardic Inspiration, Wild Shape, Arcane Recovery. The use is spent, and what it heals is healed (multiplied by the house rule for you). If none is left, or it is not theirs yet, it is refused and you are told why. They come back on rests (update_character).",
+  "internal_command": "use_feature",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "character": {
+        "type": "string",
+        "description": "Who uses it, as in CHARACTERS"
+      },
+      "feature": {
+        "type": "string",
+        "description": "The feature, e.g. \"Lay on Hands\""
+      },
+      "amount": {
+        "type": "integer",
+        "description": "Lay on Hands: hit points from the pool; Ki or Sorcery Points: points spent. Otherwise one use."
+      },
+      "target": {
+        "type": "string",
+        "description": "Lay on Hands: who is healed, if not themselves (a character in CHARACTERS)"
+      },
+      "text": {
+        "type": "string",
+        "description": "What to write on the page: what happens, a sentence or two. May be empty."
+      },
+      "near_y": {
+        "type": "integer",
+        "description": "How far down the 1024 px tall page the writing it is about is, in px"
+      }
+    },
+    "required": [
+      "character",
+      "feature"
+    ]
+  }
+}

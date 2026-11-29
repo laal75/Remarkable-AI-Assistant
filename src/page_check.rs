@@ -128,6 +128,18 @@ impl Snapshot {
         std::fs::write(path, data)
     }
 
+    /// Whether `other` is this screen with only some writing added: (nearly) all of this one's
+    /// ink still there, where it was, and no more than a part of the page changed. Another page
+    /// loses the old ink.
+    pub fn only_ink_added(&self, other: &Snapshot) -> bool {
+        if self.points.len() != other.points.len() || self.panel || other.panel {
+            return false;
+        }
+        let inked: Vec<usize> = (0..self.points.len()).filter(|&index| self.points[index] < INKED_BELOW).collect();
+        let kept = inked.iter().filter(|&&index| other.points[index] < INKED_BELOW + CHANGED_BY).count();
+        inked.len() >= 20 && kept as f32 >= inked.len() as f32 * 0.95 && self.changed_share(other) <= 0.3
+    }
+
     /// The share of points that changed between this and `other`, leaving out where the
     /// panel was open in either
     pub fn changed_share(&self, other: &Snapshot) -> f32 {
@@ -271,7 +283,43 @@ pub struct PageCheck {
 static ASKED_ABOUT: Mutex<Option<Snapshot>> = Mutex::new(None);
 
 pub fn set_asked_about(snapshot: Option<Snapshot>) {
+    // The notebook and page open as it was asked (from the AI button's patch), the first time
+    // only: looking again after a scroll is still the same page
+    match &snapshot {
+        Some(_) => {
+            let mut asked_on = ASKED_ON.lock().unwrap();
+            if asked_on.is_none() {
+                *asked_on = std::fs::read_to_string(crate::memory::OPEN_DOCUMENT_FILE).ok();
+            }
+        }
+        None => *ASKED_ON.lock().unwrap() = None,
+    }
     *ASKED_ABOUT.lock().unwrap() = snapshot;
+}
+
+/// The notebook and page open when ghostwriter was asked, as the AI button's patch wrote them
+static ASKED_ON: Mutex<Option<String>> = Mutex::new(None);
+
+/// Whether the same page of the same notebook is open now as when it was asked: then the screen
+/// looking different is the view changing (zoomed in or out, scrolled), not the page turned or
+/// the notebook closed
+pub fn same_document_page_open() -> bool {
+    let asked = ASKED_ON.lock().unwrap().clone();
+    let now = std::fs::read_to_string(crate::memory::OPEN_DOCUMENT_FILE).ok();
+    asked.zip(now).is_some_and(|(asked, now)| same_open(&asked, &now))
+}
+
+/// "<id> <page>" both times, for a document (not the library, "none"), and the same
+fn same_open(asked: &str, now: &str) -> bool {
+    let words = |text: &str| text.split_whitespace().map(str::to_string).collect::<Vec<_>>();
+    let (asked, now) = (words(asked), words(now));
+    asked.len() == 2 && asked[0] != "none" && asked[1].parse::<usize>().is_ok() && asked == now
+}
+
+/// Whether `now` is the page ghostwriter was asked about with only the writer's new writing added
+/// (they wrote on while the answer was worked out)
+pub fn same_page_written_on(now: &Snapshot) -> bool {
+    ASKED_ABOUT.lock().unwrap().as_ref().is_some_and(|asked_about| asked_about.only_ink_added(now))
 }
 
 /// Whether `now` still shows the page ghostwriter was asked about, perhaps scrolled.
@@ -444,6 +492,16 @@ mod tests {
     }
 
     #[test]
+    fn writing_added_is_the_same_page_and_another_page_is_not() {
+        let before = Snapshot::with_panel(page(&[(100, 100, 600, 160), (100, 200, 600, 260)]), false);
+        let written_on = Snapshot::with_panel(page(&[(100, 100, 600, 160), (100, 200, 600, 260), (100, 300, 650, 360), (100, 400, 500, 460)]), false);
+        assert!(before.changed_share(&written_on) > MOST_CHANGE_FOR_SAME_PAGE, "too much to be taken as the same page by itself");
+        assert!(before.only_ink_added(&written_on));
+        let another = Snapshot::with_panel(page(&[(100, 500, 600, 560), (100, 600, 600, 660)]), false);
+        assert!(!before.only_ink_added(&another));
+    }
+
+    #[test]
     fn a_blank_screen_after_scrolling_does_not_line_up() {
         let before = Snapshot::of(page(&WRITING));
         let blank = Snapshot::of(page(&[]));
@@ -498,5 +556,14 @@ mod tests {
         let page_two = Snapshot::of(page(&[(120, 140, 350, 170), (200, 260, 330, 290), (90, 500, 250, 530)]));
 
         assert!(page_one.scrolled_to(&page_two).is_none());
+    }
+
+    #[test]
+    fn the_same_page_open_is_known_by_the_buttons_report() {
+        assert!(same_open("35af7ffb-6c21 0\n", "35af7ffb-6c21 0"));
+        assert!(!same_open("35af7ffb-6c21 0", "35af7ffb-6c21 1"), "page turned");
+        assert!(!same_open("35af7ffb-6c21 0", "4e3c3260-d9ea 0"), "another notebook");
+        assert!(!same_open("none", "none"), "the library");
+        assert!(!same_open("35af7ffb-6c21", "35af7ffb-6c21"), "no page known");
     }
 }

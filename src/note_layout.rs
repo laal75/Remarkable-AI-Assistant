@@ -125,12 +125,15 @@ pub fn find_lines(inked: impl Fn(u32, u32) -> bool) -> Vec<WrittenLine> {
 pub struct PlacedNote {
     pub font_size: u32,
     pub lines: Vec<(u32, u32, String)>,
+    /// Empty page kept under the last line, as part of the note: where the writer answers the
+    /// last of a list of exercises
+    pub room_below: u32,
 }
 
 impl PlacedNote {
     /// How far down the page the note reaches
     pub fn bottom(&self) -> u32 {
-        self.lines.iter().map(|(_, baseline, _)| baseline + self.font_size / 3).max().unwrap_or(0)
+        self.lines.iter().map(|(_, baseline, _)| baseline + self.font_size / 3).max().unwrap_or(0) + self.room_below
     }
 
     /// The note as an SVG of the whole page
@@ -203,6 +206,57 @@ fn place_note_above(kind: NoteKind, text: &str, near_y: Option<u32>, lines: &[Wr
     let left = meant.map_or(PAGE_LEFT + 40, |line| line.left);
     let lowest = lines.last().map_or(PAGE_TOP + 40, |line| line.bottom);
     below(lowest, left, text, scaled(ANSWER_FONT_SIZE), page_right, page_bottom)
+}
+
+/// Room left empty under each exercise for the writer's answer: a line of handwriting, with
+/// enough space above and below it to be told apart from the exercises around it
+pub const ANSWER_SPACE: u32 = 96;
+/// As little as that room is made, when the exercises would not otherwise fit on the screen
+const LEAST_ANSWER_SPACE: u32 = 64;
+
+/// Exercises (one per line of `text`: sentences to translate, questions, sums) written under the
+/// writing as an answer is, each with an empty line under it for the writer to answer in
+pub fn place_exercises(text: &str, near_y: Option<u32>, lines: &[WrittenLine]) -> PlacedNote {
+    place_exercises_above(text, near_y, lines, VIRTUAL_HEIGHT - PAGE_BOTTOM_MARGIN)
+}
+
+/// How many pixels more than the screen has, below the writing, the exercises and the room to
+/// answer them need at full size; 0 if they fit.
+pub fn exercises_shortfall_at_full_size(text: &str, near_y: Option<u32>, lines: &[WrittenLine]) -> u32 {
+    place_exercises_above(text, near_y, lines, u32::MAX / 2).bottom().saturating_sub(VIRTUAL_HEIGHT - PAGE_BOTTOM_MARGIN)
+}
+
+fn place_exercises_above(text: &str, near_y: Option<u32>, lines: &[WrittenLine], page_bottom: u32) -> PlacedNote {
+    let meant = match near_y {
+        Some(y) => lines.iter().min_by_key(|line| line.middle().abs_diff(y)),
+        None => lines.last(),
+    };
+    let left = meant.map_or(PAGE_LEFT + 40, |line| line.left).clamp(PAGE_LEFT, (VIRTUAL_WIDTH - PAGE_RIGHT_MARGIN).saturating_sub(200));
+    let lowest = lines.last().map_or(PAGE_TOP + 40, |line| line.bottom);
+    let page_right = VIRTUAL_WIDTH - PAGE_RIGHT_MARGIN;
+    let width = page_right - left;
+    // Smaller writing first, then less room between, until it fits
+    let sizes = (scaled(SMALLEST_FONT_SIZE)..=scaled(ANSWER_FONT_SIZE)).rev().step_by(2).map(|size| (size, ANSWER_SPACE));
+    let spaces = (LEAST_ANSWER_SPACE..ANSWER_SPACE).rev().step_by(8).map(|space| (scaled(SMALLEST_FONT_SIZE), space));
+    let mut last = None;
+    for (font_size, space) in sizes.chain(spaces) {
+        let line_height = (font_size as f32 * LINE_SPACING) as u32;
+        let mut baseline = lowest + line_height + font_size / 3;
+        let mut placed = Vec::new();
+        for exercise in text.lines().map(str::trim).filter(|exercise| !exercise.is_empty()) {
+            for line in wrap(exercise, width, font_size) {
+                placed.push((left, baseline, line));
+                baseline += line_height;
+            }
+            baseline += space;
+        }
+        let note = PlacedNote { font_size, lines: placed, room_below: space };
+        if note.bottom() <= page_bottom {
+            return note;
+        }
+        last = Some(note);
+    }
+    last.unwrap_or_else(|| PlacedNote { font_size: scaled(ANSWER_FONT_SIZE), lines: Vec::new(), room_below: 0 })
 }
 
 /// The note written under `top`, starting at `left`, made smaller if it would run off the page.
@@ -439,6 +493,7 @@ fn placed(font_size: u32, x: u32, first_baseline: u32, line_height: u32, wrapped
             .enumerate()
             .map(|(i, text)| (x, first_baseline + line_height * i as u32, text))
             .collect(),
+        room_below: 0,
     }
 }
 
@@ -814,10 +869,54 @@ mod tests {
     }
 
     #[test]
+    fn exercises_each_have_an_empty_line_under_them_to_answer_in() {
+        let lines = find_lines(page(&[(100, 100, 400, 140)]));
+        let text = "1. Puella rosam amat.\n2. Nautae in insula habitant.\n3. Agricola laborat.";
+        let note = place_exercises(text, Some(120), &lines);
+
+        assert_eq!(note.lines.len(), 3);
+        assert!(note.lines.iter().all(|(x, _, _)| *x == 100), "lined up with the writing");
+        assert!(note.lines[0].1 > 140, "under the writing");
+        let line_height = (note.font_size as f32 * LINE_SPACING) as u32;
+        for pair in note.lines.windows(2) {
+            // An exercise, then a whole empty line of handwriting, then the next
+            assert_eq!(pair[1].1 - pair[0].1, line_height + ANSWER_SPACE);
+        }
+        // Room to answer the last one too
+        assert_eq!(note.bottom(), note.lines[2].1 + note.font_size / 3 + ANSWER_SPACE);
+        assert_eq!(exercises_shortfall_at_full_size(text, Some(120), &lines), 0);
+    }
+
+    #[test]
+    fn a_long_exercise_wraps_and_its_room_comes_after_all_of_it() {
+        let lines = find_lines(page(&[(100, 100, 400, 140)]));
+        let long = "1. Romani, postquam oppidum ceperunt, multos captivos in Italiam duxerunt et ibi vendiderunt.";
+        let note = place_exercises(&format!("{long}\n2. Puer currit."), None, &lines);
+        assert!(note.lines.len() >= 3, "the first exercise is wrapped");
+        let line_height = (note.font_size as f32 * LINE_SPACING) as u32;
+        let wrapped = note.lines.len() - 1;
+        for i in 1..wrapped {
+            assert_eq!(note.lines[i].1 - note.lines[i - 1].1, line_height, "its lines kept together");
+        }
+        assert_eq!(note.lines[wrapped].1 - note.lines[wrapped - 1].1, line_height + ANSWER_SPACE);
+    }
+
+    #[test]
+    fn exercises_low_on_the_screen_are_made_to_fit_or_say_how_much_more_they_need() {
+        let lines = find_lines(page(&[(100, 700, 400, 740)]));
+        let text = "1. a\n2. b\n3. c\n4. d\n5. e";
+        assert!(exercises_shortfall_at_full_size(text, None, &lines) > 0, "the page is scrolled for them");
+        let note = place_exercises(text, None, &lines);
+        assert_eq!(note.lines.len(), 5);
+        assert!(note.room_below >= LEAST_ANSWER_SPACE);
+    }
+
+    #[test]
     fn the_svg_is_in_handwriting_and_escaped() {
         let note = PlacedNote {
             font_size: 24,
             lines: vec![(10, 20, "a < b & c".to_string())],
+            room_below: 0,
         };
 
         let svg = note.svg();

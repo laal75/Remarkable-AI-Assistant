@@ -314,6 +314,8 @@ impl MemoryStore {
                 Kept::Calendar => dir.join("calendar.json"),
                 Kept::Rules => dir.join("rules.json"),
                 Kept::Travel => dir.join("travel.json"),
+                Kept::Creatures => dir.join("creatures.json"),
+                Kept::Fight => dir.join("fight.json"),
                 Kept::Portrait(name) => dir.join("portraits").join(format!("{}.png", portrait_file_name(name))),
             };
         }
@@ -331,6 +333,8 @@ impl MemoryStore {
             Kept::Calendar => self.dir.join("calendars").join(format!("{id}.json")),
             Kept::Rules => self.dir.join("rules").join(format!("{id}.json")),
             Kept::Travel => self.dir.join("travel").join(format!("{id}.json")),
+            Kept::Creatures => self.dir.join("creatures").join(format!("{id}.json")),
+            Kept::Fight => self.dir.join("fights").join(format!("{id}.json")),
             Kept::Portrait(name) => self.dir.join("portraits").join(format!("{}.png", portrait_file_name(name))),
         }
     }
@@ -551,6 +555,24 @@ impl MemoryStore {
         self.keep(owner, Kept::Rules, rules)
     }
 
+    /// The creatures made for this game's story (make_creature), with their statistics
+    pub fn creatures(&self, owner: &str) -> Vec<crate::rolls::Monster> {
+        self.load(owner, Kept::Creatures)
+    }
+
+    pub fn save_creatures(&self, owner: &str, creatures: &[crate::rolls::Monster]) -> Result<()> {
+        self.keep(owner, Kept::Creatures, &creatures)
+    }
+
+    /// The fight going on: the enemies' hit points and conditions
+    pub fn fight(&self, owner: &str) -> crate::fight::Fight {
+        self.load(owner, Kept::Fight)
+    }
+
+    pub fn save_fight(&self, owner: &str, fight: &crate::fight::Fight) -> Result<()> {
+        self.keep(owner, Kept::Fight, fight)
+    }
+
     /// The towns known, their wells and waystones, and where the party is
     pub fn travel(&self, owner: &str) -> crate::travel::Travel {
         self.load(owner, Kept::Travel)
@@ -616,6 +638,8 @@ enum Kept<'a> {
     Calendar,
     Rules,
     Travel,
+    Creatures,
+    Fight,
     Portrait(&'a str),
 }
 

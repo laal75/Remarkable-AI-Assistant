@@ -124,6 +124,12 @@ AFFECT [[1224665461898798997]]
                 property bool gwMaps: true
                 property bool gwCompanion: true
                 property string gwFull: "shrink"
+                // The model in use, and the menu to choose another: the server's models that can
+                // see the page and use tools
+                property string gwModel: ""
+                property bool gwPickModel: false
+                property var gwModelList: []
+                property string gwModelsError: ""
                 // In D&D mode the game's controls come first, and the other settings fold away
                 property bool gwMore: false
                 property bool gwShowSettings: gwMode !== "dnd" || gwMore
@@ -244,12 +250,40 @@ AFFECT [[1224665461898798997]]
                         gwPanel.gwMaps = status.maps !== false;
                         gwPanel.gwCompanion = status.companion !== false;
                         gwPanel.gwFull = status.full;
+                        gwPanel.gwModel = status.model || "";
                     } catch (error) {
                         console.log("ghostwriter panel: " + error);
                     }
                 }
 
+                function gwLoadModels() {
+                    gwPanel.gwModelsError = "Asking the model server...";
+                    gwPanel.gwModelList = [];
+                    try {
+                        var result = JSON.parse(gwExec.executeCommand("/home/root/ghostwriter/gwctl", ["models"]));
+                        var listed = JSON.parse(result.stdout);
+                        if (listed.error) {
+                            gwPanel.gwModelsError = listed.error;
+                            return;
+                        }
+                        var all = listed.server && listed.server.data ? listed.server.data : [];
+                        var usable = [];
+                        for (var i = 0; i < all.length; i++) {
+                            var model = all[i];
+                            // LM Studio says what each can do; another server only names them
+                            if (model.type !== undefined && !(model.type === "vlm" && model.capabilities && model.capabilities.indexOf("tool_use") >= 0)) continue;
+                            usable.push({ id: model.id, loaded: model.state === "loaded" });
+                        }
+                        gwPanel.gwModelList = usable;
+                        gwPanel.gwModelsError = usable.length > 0 ? "" : "The model server has no model that can see the page and use tools";
+                    } catch (error) {
+                        gwPanel.gwModelsError = "Could not read the models";
+                        console.log("ghostwriter models: " + error);
+                    }
+                }
+
                 onVisibleChanged: {
+                    if (!visible) gwPickModel = false;
                     if (visible) gwRun(["status"]);
                     // ghostwriter leaves the panel's place out when it compares the screen, while it is open
                     // (through gwctl: a file written from here with XMLHttpRequest comes out empty)
@@ -281,7 +315,7 @@ AFFECT [[1224665461898798997]]
                     // Ask for a reply now: the panel closes first, so it is not in the way
                     Rectangle {
                         visible: gwPanel.gwOn
-                        width: 448
+                        width: gwPanelColumn.width
                         height: 80
                         radius: 10
                         border.color: "black"
@@ -315,7 +349,7 @@ AFFECT [[1224665461898798997]]
                             Repeater {
                                 model: ["d4", "d6", "d8", "d12", "d20"]
                                 Rectangle {
-                                    width: 80
+                                    width: (gwPanelColumn.width - 48) / 5
                                     height: 72
                                     radius: 10
                                     border.color: "black"
@@ -339,7 +373,7 @@ AFFECT [[1224665461898798997]]
                             }
                         }
                         Rectangle {
-                            width: 448
+                            width: gwPanelColumn.width
                             height: 72
                             radius: 10
                             border.color: "black"
@@ -364,7 +398,7 @@ AFFECT [[1224665461898798997]]
                             Repeater {
                                 model: [["map", "Draw a map"], ["portrait", "Draw a portrait"]]
                                 Rectangle {
-                                    width: 220
+                                    width: (gwPanelColumn.width - 8) / 2
                                     height: 72
                                     radius: 10
                                     border.color: "black"
@@ -395,7 +429,7 @@ AFFECT [[1224665461898798997]]
                                     ListElement { maps: false; label: "Off" }
                                 }
                                 Rectangle {
-                                    width: 140
+                                    width: (gwPanelColumn.width - 14) / 2
                                     height: 72
                                     radius: 10
                                     border.color: "black"
@@ -423,7 +457,7 @@ AFFECT [[1224665461898798997]]
                                     ListElement { companion: false; label: "This notebook" }
                                 }
                                 Rectangle {
-                                    width: 217
+                                    width: (gwPanelColumn.width - 14) / 2
                                     height: 72
                                     radius: 10
                                     border.color: "black"
@@ -445,7 +479,7 @@ AFFECT [[1224665461898798997]]
                     }
 
                     Rectangle {
-                        width: 448
+                        width: gwPanelColumn.width
                         height: 80
                         radius: 10
                         border.color: "black"
@@ -464,6 +498,45 @@ AFFECT [[1224665461898798997]]
                         }
                     }
 
+                    // The model it uses, its long name cut in the middle; Switch opens the list
+                    Text { text: "Model"; font.pixelSize: 26; color: "black" }
+                    Rectangle {
+                        width: gwPanelColumn.width
+                        height: 80
+                        radius: 10
+                        border.color: "black"
+                        border.width: 3
+                        color: "white"
+                        Text {
+                            anchors.left: parent.left
+                            anchors.leftMargin: 16
+                            anchors.right: gwSwitchLabel.left
+                            anchors.rightMargin: 12
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: gwPanel.gwModel.length > 0 ? gwPanel.gwModel : "(none set)"
+                            elide: Text.ElideMiddle
+                            font.pixelSize: 24
+                            color: "black"
+                        }
+                        Text {
+                            id: gwSwitchLabel
+                            anchors.right: parent.right
+                            anchors.rightMargin: 16
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: "Switch"
+                            font.pixelSize: 26
+                            font.bold: true
+                            color: "black"
+                        }
+                        MouseArea {
+                            anchors.fill: parent
+                            onClicked: {
+                                gwPanel.gwPickModel = true;
+                                gwPanel.gwLoadModels();
+                            }
+                        }
+                    }
+
                     Text { visible: gwPanel.gwShowSettings; text: "Look at the page after a pause of"; font.pixelSize: 26; color: "black" }
                     Text { visible: gwPanel.gwShowSettings; text: "(off: only two taps of the eraser ask)"; font.pixelSize: 22; color: "black" }
                     Row {
@@ -472,7 +545,7 @@ AFFECT [[1224665461898798997]]
                         Repeater {
                             model: [0, 2, 4, 8]
                             Rectangle {
-                                width: 104
+                                width: (gwPanelColumn.width - 42) / 4
                                 height: 72
                                 radius: 10
                                 border.color: "black"
@@ -503,7 +576,7 @@ AFFECT [[1224665461898798997]]
                                 ListElement { mode: "dnd"; label: "D&D game master" }
                             }
                             Rectangle {
-                                width: 448
+                                width: gwPanelColumn.width
                                 height: 72
                                 radius: 10
                                 border.color: "black"
@@ -525,7 +598,7 @@ AFFECT [[1224665461898798997]]
 
                     Rectangle {
                         visible: gwPanel.gwMode === "dnd"
-                        width: 448
+                        width: gwPanelColumn.width
                         height: 64
                         radius: 10
                         border.color: "black"
@@ -554,7 +627,7 @@ AFFECT [[1224665461898798997]]
                                 ListElement { scope: "page"; label: "Page" }
                             }
                             Rectangle {
-                                width: 140
+                                width: (gwPanelColumn.width - 28) / 3
                                 height: 72
                                 radius: 10
                                 border.color: "black"
@@ -585,7 +658,7 @@ AFFECT [[1224665461898798997]]
                                 ListElement { choice: "off"; label: "Off" }
                             }
                             Rectangle {
-                                width: 140
+                                width: (gwPanelColumn.width - 28) / 3
                                 height: 72
                                 radius: 10
                                 border.color: "black"
@@ -616,7 +689,7 @@ AFFECT [[1224665461898798997]]
                                 ListElement { choice: "handwriting"; label: "Handwriting" }
                             }
                             Rectangle {
-                                width: 217
+                                width: (gwPanelColumn.width - 14) / 2
                                 height: 72
                                 radius: 10
                                 border.color: "black"
@@ -647,7 +720,7 @@ AFFECT [[1224665461898798997]]
                                 ListElement { size: "large"; label: "Large" }
                             }
                             Rectangle {
-                                width: 140
+                                width: (gwPanelColumn.width - 28) / 3
                                 height: 72
                                 radius: 10
                                 border.color: "black"
@@ -678,7 +751,7 @@ AFFECT [[1224665461898798997]]
                                 ListElement { full: "next_page"; label: "Next page" }
                             }
                             Rectangle {
-                                width: 140
+                                width: (gwPanelColumn.width - 28) / 3
                                 height: 72
                                 radius: 10
                                 border.color: "black"
@@ -699,7 +772,7 @@ AFFECT [[1224665461898798997]]
                     }
 
                     Rectangle {
-                        width: 448
+                        width: gwPanelColumn.width
                         height: 72
                         radius: 10
                         border.color: "black"
@@ -715,6 +788,110 @@ AFFECT [[1224665461898798997]]
                         MouseArea {
                             anchors.fill: parent
                             onClicked: ~&233745975898428&~.gwPanelOpen = false
+                        }
+                    }
+                }
+
+                // The menu of models: tap one to use it from now on
+                Rectangle {
+                    visible: gwPanel.gwPickModel
+                    anchors.fill: parent
+                    z: 10
+                    color: "white"
+                    border.color: "black"
+                    border.width: 3
+                    radius: 16
+                    // Taps on the menu stay on the menu
+                    MouseArea { anchors.fill: parent }
+                    Column {
+                        id: gwModelMenu
+                        anchors.fill: parent
+                        anchors.margins: 24
+                        spacing: 14
+                        Text { text: "Choose a model"; font.pixelSize: 32; font.bold: true; color: "black" }
+                        Text {
+                            width: parent.width
+                            wrapMode: Text.WordWrap
+                            text: "Models that can see the page and use tools. A model not loaded yet takes longer over its first reply."
+                            font.pixelSize: 22
+                            color: "black"
+                        }
+                        Text {
+                            visible: gwPanel.gwModelsError.length > 0
+                            width: parent.width
+                            wrapMode: Text.WordWrap
+                            text: gwPanel.gwModelsError
+                            font.pixelSize: 24
+                            color: "black"
+                        }
+                        Flickable {
+                            width: parent.width
+                            height: Math.max(160, Math.min(gwModelRows.implicitHeight, gwPanel.height - 380))
+                            clip: true
+                            contentWidth: width
+                            contentHeight: gwModelRows.implicitHeight
+                            Column {
+                                id: gwModelRows
+                                width: parent.width
+                                spacing: 12
+                                Repeater {
+                                    model: gwPanel.gwModelList
+                                    Rectangle {
+                                        width: gwModelRows.width
+                                        height: 76
+                                        radius: 10
+                                        border.color: "black"
+                                        border.width: 3
+                                        color: modelData.id === gwPanel.gwModel ? "black" : "white"
+                                        Text {
+                                            anchors.left: parent.left
+                                            anchors.leftMargin: 16
+                                            anchors.right: gwModelTag.left
+                                            anchors.rightMargin: 10
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            text: modelData.id
+                                            elide: Text.ElideMiddle
+                                            font.pixelSize: 24
+                                            color: modelData.id === gwPanel.gwModel ? "white" : "black"
+                                        }
+                                        Text {
+                                            id: gwModelTag
+                                            anchors.right: parent.right
+                                            anchors.rightMargin: 16
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            text: modelData.id === gwPanel.gwModel ? "in use" : (modelData.loaded ? "loaded" : "")
+                                            font.pixelSize: 20
+                                            color: modelData.id === gwPanel.gwModel ? "white" : "black"
+                                        }
+                                        MouseArea {
+                                            anchors.fill: parent
+                                            onClicked: {
+                                                gwPanel.gwPickModel = false;
+                                                if (modelData.id !== gwPanel.gwModel) gwPanel.gwRun(["model", modelData.id]);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Rectangle {
+                            width: parent.width
+                            height: 72
+                            radius: 10
+                            border.color: "black"
+                            border.width: 3
+                            color: "white"
+                            Text {
+                                anchors.centerIn: parent
+                                text: "Cancel"
+                                font.pixelSize: 28
+                                font.bold: true
+                                color: "black"
+                            }
+                            MouseArea {
+                                anchors.fill: parent
+                                onClicked: gwPanel.gwPickModel = false
+                            }
                         }
                     }
                 }

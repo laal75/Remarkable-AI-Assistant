@@ -1,16 +1,59 @@
 {
   "name": "travel",
-  "description": "Towns, wells and waystones (this game's house rules: every town has a well and a waystone). arrive: the party reaches a town (it is known from then on). drink: a character drinks from the town's well - it becomes where they come back if they die, with full health and nothing lost, and once a day the drink heals them fully as a long rest does. touch_waystone: the party touches the town's waystone, unlocking it. waystone: from the waystone where they are to another unlocked one (town), at once, for 5 gp paid by the character. A character who dies is brought back at their well for you; tell the story of it.",
+  "description": "Journeys, towns, wells and waystones. journey: the party sets out for another place - a town (town) or somewhere that is not one (place: \"the swamp edge\", \"the goblin camp\") - by road, through the swamp, the woods, the hills; a random encounter is rolled for the way (more likely in wild places and at night), and if one is met the journey stops there: you are told what, and must play it out, then call arrive to end it. Call it whenever the party leaves a town or a place for another, including between the swamp and a town. arrive: the party reaches a town (it is known from then on); coming from somewhere else, it rolls the way's encounter too, unless journey did. Waystones are instant: no encounter. drink: a character drinks from the town's well (whenever the story has them drink from it: arriving and drinking is arrive with drink true) - it becomes where they come back if they die, with full health and nothing lost, and once a day the drink heals them fully as a long rest does. touch_waystone: the party touches the town's waystone, unlocking it. waystone: from the waystone where they are to another unlocked one (town), at once, for 5 gp paid by the character. A character who dies is brought back at their well for you; tell the story of it.",
   "internal_command": "travel",
   "parameters": {
     "type": "object",
     "properties": {
-      "action": {"type": "string", "enum": ["arrive", "drink", "touch_waystone", "waystone"], "description": "What the party does"},
-      "town": {"type": "string", "description": "The town: reached (arrive), or gone to by waystone (waystone); for drink and touch_waystone, the town they are in (may be left out)"},
-      "name": {"type": "string", "description": "The character who drinks or pays, as in CHARACTERS"},
-      "text": {"type": "string", "description": "What to write on the page: what happens, a sentence or two. May be empty."},
-      "near_y": {"type": "integer", "description": "How far down the 1024 px tall page the writing it is about is, in px"}
+      "action": {
+        "type": "string",
+        "enum": [
+          "journey",
+          "arrive",
+          "drink",
+          "touch_waystone",
+          "waystone"
+        ],
+        "description": "What the party does"
+      },
+      "town": {
+        "type": "string",
+        "description": "The town: set out for or reached (journey, arrive), or gone to by waystone (waystone); for drink and touch_waystone, the town they are in (may be left out)"
+      },
+      "name": {
+        "type": "string",
+        "description": "The character who drinks or pays, as in CHARACTERS"
+      },
+      "text": {
+        "type": "string",
+        "description": "What to write on the page: what happens, a sentence or two (not the arrival itself before the journey is rolled: an encounter may stop it). May be empty."
+      },
+      "near_y": {
+        "type": "integer",
+        "description": "How far down the 1024 px tall page the writing it is about is, in px"
+      },
+      "drink": {
+        "type": "boolean",
+        "description": "arrive only: they drink from its well as they arrive (the same as drink after)"
+      },
+      "place": {
+        "type": "string",
+        "description": "journey only: where they set out for when it is not a town (\"the swamp edge\", \"the old mill\")"
+      },
+      "area": {
+        "type": "string",
+        "enum": [
+          "road",
+          "forest",
+          "swamp",
+          "hills",
+          "mountains"
+        ],
+        "description": "journey or arrive: what the way goes through (left out: worked out from where they are and where they go, the road at least)"
+      }
     },
-    "required": ["action"]
+    "required": [
+      "action"
+    ]
   }
 }

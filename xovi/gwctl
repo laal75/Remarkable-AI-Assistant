@@ -22,6 +22,10 @@
 #   gwctl companion on|off    maps and portraits in full colour in the companion PDF (on), or drawn in the notebook
 #   gwctl open <id> <page>     (from the button's patch) the document and page open now
 #   gwctl ask map|portrait    ask for a map of the scene, or a portrait, drawn on the next empty page
+#   gwctl models              the models the model server has, as it lists them (LM Studio's own
+#                             list, with which can see and use tools), and the one in use:
+#                             {"current":"...","server":{...}} or {"error":"..."}
+#   gwctl model <name>        use this model from now on (restarts the service if it is on)
 #
 # Settings live in ~/.ghostwriter.toml; changes restart the service if it is on.
 # Off is the file $DIR/disabled, on persistent /home: on a Paper Pro, systemctl
@@ -80,7 +84,8 @@ status() {
     maps=$(get draw_maps)
     companion=$(get companion)
     font=$(get font)
-    echo "{\"on\":$on,\"pause\":${pause:-4},\"mode\":\"$(mode)\",\"memory\":\"${memory:-notebook}\",\"size\":\"${size:-medium}\",\"refresh\":${refresh:-true},\"refresh_style\":\"${refresh_style:-area}\",\"full\":\"${full:-shrink}\",\"maps\":${maps:-true},\"companion\":${companion:-true},\"font\":\"${font:-courier}\"}"
+    model=$(get model)
+    echo "{\"model\":\"$model\",\"on\":$on,\"pause\":${pause:-4},\"mode\":\"$(mode)\",\"memory\":\"${memory:-notebook}\",\"size\":\"${size:-medium}\",\"refresh\":${refresh:-true},\"refresh_style\":\"${refresh_style:-area}\",\"full\":\"${full:-shrink}\",\"maps\":${maps:-true},\"companion\":${companion:-true},\"font\":\"${font:-courier}\"}"
 }
 
 # Whether the AI panel is open, for ghostwriter to leave its place out when it compares the
@@ -241,6 +246,32 @@ case "$1" in
         fi
         status
         ;;
+    models)
+        # From the model server ghostwriter uses: LM Studio's list says which models can see
+        # images and use tools; any other server's (OpenAI's /v1/models) only their names
+        base=$(get engine_base_url)
+        base=${base%/}
+        base=${base%/v1}
+        if [ -z "$base" ]; then
+            echo '{"error":"no model server set (engine_base_url)"}'
+            exit 0
+        fi
+        listed=$(wget -q -T 5 -O - "$base/api/v0/models" 2>/dev/null)
+        [ -n "$listed" ] || listed=$(wget -q -T 5 -O - "$base/v1/models" 2>/dev/null)
+        if [ -z "$listed" ]; then
+            echo "{\"error\":\"could not reach the model server at $base\",\"current\":\"$(get model)\"}"
+            exit 0
+        fi
+        printf '{"current":"%s","server":%s}\n' "$(get model)" "$listed"
+        ;;
+    model)
+        case "$2" in
+            ''|*[!A-Za-z0-9._/:@+-]*) echo "model: a model's name, as the server lists it" >&2; exit 1 ;;
+        esac
+        put model "\"$2\""
+        restart_if_on
+        status
+        ;;
     full)
         case "$2" in
             shrink|scroll) put when_full "\"$2\"" ;;
@@ -251,7 +282,7 @@ case "$1" in
         status
         ;;
     *)
-        echo "usage: gwctl status | summon | toggle | pause <seconds> | mode <both|answers|corrections|dnd> | memory <off|notebook|page> | size <small|medium|large> | refresh <area|page|off> | full <shrink|scroll|page> | roll <d4..d20> | sheet | maps <on|off> | companion <on|off> | font <courier|handwriting> | ask <map|portrait>" >&2
+        echo "usage: gwctl status | summon | toggle | pause <seconds> | mode <both|answers|corrections|dnd> | memory <off|notebook|page> | size <small|medium|large> | refresh <area|page|off> | full <shrink|scroll|page> | roll <d4..d20> | sheet | maps <on|off> | companion <on|off> | font <courier|handwriting> | ask <map|portrait> | models | model <name>" >&2
         exit 1
         ;;
 esac
